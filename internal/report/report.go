@@ -52,8 +52,9 @@ type Report struct {
 	Message string `json:"message,omitempty"`
 
 	// Listing selects public surface lifetime.
-	// ListingCorpus (or empty): durable corpus; no deep-link TTL.
+	// ListingCorpus: durable corpus entry.
 	// ListingEphemeral: short-lived public assessment entry.
+	
 	Listing string `json:"listing,omitempty"`
 
 	// DNSTrace records every DoH query of this assessment with the raw JSON answers
