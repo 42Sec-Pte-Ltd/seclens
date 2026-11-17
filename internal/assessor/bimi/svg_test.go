@@ -1,7 +1,10 @@
 package bimi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +17,38 @@ func TestInspectLogoSkipsIllustratorComment(t *testing.T) {
 	}
 	if findings := logoFindings(got); len(findings) != 0 {
 		t.Fatalf("findings %q", findings)
+	}
+}
+
+func TestInspectLogoGzipTinyPS(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("testdata/logo-tiny-ps.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := InspectLogo(buf.Bytes(), "image/svg+xml")
+	if !got.StartsWithSVG || !got.BaseProfileTinyPS || !got.Version12 || !got.HasTitle || got.HasScript {
+		t.Fatalf("%+v", got)
+	}
+	if findings := logoFindings(got); len(findings) != 0 {
+		t.Fatalf("findings %q", findings)
+	}
+
+	broken := InspectLogo([]byte{0x1f, 0x8b, 0x00}, "application/gzip")
+	findings := logoFindings(broken)
+	if len(findings) == 0 || !strings.Contains(findings[0], "does not start with <svg") {
+		t.Fatalf("failed gunzip findings %q", findings)
 	}
 }
 

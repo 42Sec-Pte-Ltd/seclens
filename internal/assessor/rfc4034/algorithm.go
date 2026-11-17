@@ -15,6 +15,7 @@ const (
 	AlgRSASHA1NSEC3SHA1 uint8 = 7
 	AlgRSASHA256        uint8 = 8
 	AlgRSASHA512        uint8 = 10
+	AlgECCGOST          uint8 = 12
 	AlgECDSAP256SHA256  uint8 = 13
 	AlgECDSAP384SHA384  uint8 = 14
 	AlgED25519          uint8 = 15
@@ -29,6 +30,7 @@ var algorithmNames = map[uint8]string{
 	AlgRSASHA1NSEC3SHA1: "RSASHA1-NSEC3-SHA1",
 	AlgRSASHA256:        "RSA/SHA-256",
 	AlgRSASHA512:        "RSA/SHA-512",
+	AlgECCGOST:          "ECC-GOST",
 	AlgECDSAP256SHA256:  "ECDSAP256SHA256",
 	AlgECDSAP384SHA384:  "ECDSAP384SHA384",
 	AlgED25519:          "ED25519",
@@ -41,6 +43,7 @@ var deprecatedAlgorithms = map[uint8]bool{
 	AlgRSASHA1:          true,
 	AlgDSANSEC3SHA1:     true,
 	AlgRSASHA1NSEC3SHA1: true,
+	AlgECCGOST:          true,
 }
 
 // algorithmMnemonics maps DoH / dig mnemonic labels to DNSSEC algorithm numbers.
@@ -54,6 +57,7 @@ var algorithmMnemonics = func() map[string]uint8 {
 		"RSASHA1NSEC3SHA1": AlgRSASHA1NSEC3SHA1,
 		"RSASHA256":        AlgRSASHA256,
 		"RSASHA512":        AlgRSASHA512,
+		"ECCGOST":          AlgECCGOST,
 		"ECDSAP256SHA256":  AlgECDSAP256SHA256,
 		"ECDSAP384SHA384":  AlgECDSAP384SHA384,
 		"ED25519":          AlgED25519,
@@ -103,6 +107,9 @@ func AlgorithmDeprecated(alg uint8) bool {
 
 // AlgorithmWarning returns a non-empty warning for deprecated algorithms.
 func AlgorithmWarning(alg uint8) string {
+	if alg == AlgECCGOST {
+		return "DNSSEC algorithm ECC-GOST is treated as insecure under RFC 9906"
+	}
 	if !AlgorithmDeprecated(alg) {
 		return ""
 	}

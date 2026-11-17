@@ -2,6 +2,10 @@ package rfc6376
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -40,7 +44,17 @@ func googleMX() []string {
 	return []string{"aspmx.l.google.com."}
 }
 
-const matrixProdKey = "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA"
+var matrixProdKey = func() string {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		panic(err)
+	}
+	return "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(der)
+}()
 
 func bareDomainKey(domain string) string {
 	return "_domainkey." + strings.TrimSuffix(domain, ".")
@@ -50,18 +64,18 @@ func TestCheck_Matrix(t *testing.T) {
 	ctx := context.Background()
 
 	cases := []struct {
-		name           string
-		domain         string
-		mxHosts        []string
-		bySelector     map[string][]string
+		name       string
+		domain     string
+		mxHosts    []string
+		bySelector map[string][]string
 		// bareNOERROR marks bare _domainkey as existing ENT (empty NOERROR).
 		// When false and no bare key is seeded via bySelector, bare is NXDOMAIN.
-		bareNOERROR    bool
+		bareNOERROR bool
 		// blackLies: bare and canary both NOERROR empty → subtree unknown.
-		blackLies      bool
-		gate           Gate
-		wantStatus     string
-		wantSubtree    string
+		blackLies   bool
+		gate        Gate
+		wantStatus  string
+		wantSubtree string
 	}{
 		{
 			name:        "no_keys_absent",
@@ -109,8 +123,8 @@ func TestCheck_Matrix(t *testing.T) {
 			bySelector: map[string][]string{
 				"google": {"v=DKIM1; p="},
 			},
-			gate:        testutil.AllowGate{},
-			wantStatus:  "warn",
+			gate:       testutil.AllowGate{},
+			wantStatus: "warn",
 			// Selector hit upgrades ENT classification to present (bare probe may have been NXDOMAIN).
 			wantSubtree: SubtreePresent,
 		},

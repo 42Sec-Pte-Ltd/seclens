@@ -243,7 +243,7 @@ func TestAnalyzeRaw_FOAndRI(t *testing.T) {
 }
 
 func TestRecommendedRecord(t *testing.T) {
-	if got := RecommendedRecord("example.com", false); !strings.Contains(got, "rua=mailto:dmarc@example.com") {
+	if got := RecommendedRecord("example.com", false); !strings.Contains(got, "rua=mailto:dmarc@example.com") || strings.Contains(got, "pct=") {
 		t.Fatalf("mail profile: %q", got)
 	}
 	if got := RecommendedRecord("example.com", true); got != "v=DMARC1; p=reject" {

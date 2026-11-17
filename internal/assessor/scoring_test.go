@@ -149,8 +149,8 @@ func TestPopulateCheckScoresAllSevenChecks(t *testing.T) {
 			Status:         "pass",
 			SelectorsFound: []string{"s1", "s2"},
 			Keys: []report.DKIMKeyRecord{
-				{Selector: "s1", SyntaxOK: true},
-				{Selector: "s2", SyntaxOK: true},
+				{Selector: "s1", SyntaxOK: true, KeyType: "rsa", Bits: 2048},
+				{Selector: "s2", SyntaxOK: true, KeyType: "rsa", Bits: 2048},
 			},
 		},
 		MTASTS: &report.MTASTSResult{DNSAdvertised: true, PolicyFetched: true, Status: "pass", Mode: "enforce", MXCoverageOK: true},
@@ -384,7 +384,7 @@ func TestScoreDMARC(t *testing.T) {
 			earned: 10,
 		},
 		{
-			name: "quarantine pct=10 sp=none floors at 0",
+			name: "quarantine pct=10 sp=none deducts 5 and ignores pct",
 			dmarc: &report.DMARCResult{
 				Policy:    "quarantine",
 				SubPolicy: "none",
@@ -392,7 +392,7 @@ func TestScoreDMARC(t *testing.T) {
 				Pct:       10,
 				Raw:       "v=DMARC1; p=quarantine; pct=10",
 			},
-			earned: 0,
+			earned: 10,
 		},
 		{
 			name: "reject sp=none deducts 5",
@@ -422,44 +422,44 @@ func TestScoreDMARC(t *testing.T) {
 			earned: 25,
 		},
 		{
-			name: "reject explicit pct=0 earns zero",
+			name: "reject explicit pct=0 still earns 25",
 			dmarc: &report.DMARCResult{
 				Policy:   "reject",
 				SyntaxOK: true,
 				Pct:      0,
 				Raw:      "v=DMARC1; p=reject; pct=0",
 			},
-			earned: 0,
+			earned: 25,
 		},
 		{
-			name: "reject PCT=0 is case-insensitive",
+			name: "reject PCT=0 still earns 25",
 			dmarc: &report.DMARCResult{
 				Policy:   "reject",
 				SyntaxOK: true,
 				Pct:      0,
 				Raw:      "v=DMARC1; p=reject; PCT=0",
 			},
-			earned: 0,
+			earned: 25,
 		},
 		{
-			name: "reject pct=50 scales to 13",
+			name: "reject pct=50 earns 25",
 			dmarc: &report.DMARCResult{
 				Policy:   "reject",
 				SyntaxOK: true,
 				Pct:      50,
 				Raw:      "v=DMARC1; p=reject; pct=50",
 			},
-			earned: 13,
+			earned: 25,
 		},
 		{
-			name: "quarantine pct=50 scales to 8",
+			name: "quarantine pct=50 earns 15",
 			dmarc: &report.DMARCResult{
 				Policy:   "quarantine",
 				SyntaxOK: true,
 				Pct:      50,
 				Raw:      "v=DMARC1; p=quarantine; pct=50",
 			},
-			earned: 8,
+			earned: 15,
 		},
 		{
 			name: "reject pct=100 earns full 25",
@@ -559,7 +559,7 @@ func TestScoreMTASTS(t *testing.T) {
 }
 
 func TestScoreBinaryChecks(t *testing.T) {
-	activeKey := report.DKIMKeyRecord{Selector: "google", SyntaxOK: true, KeyType: "rsa"}
+	activeKey := report.DKIMKeyRecord{Selector: "google", SyntaxOK: true, KeyType: "rsa", Bits: 2048}
 	dkimEarned, dkimMax := scoreDKIM(&report.DKIMResult{
 		SelectorsFound: []string{"google"},
 		Keys:           []report.DKIMKeyRecord{activeKey},
@@ -573,8 +573,8 @@ func TestScoreBinaryChecks(t *testing.T) {
 		Status:         "pass",
 		SelectorsFound: []string{"selector1", "selector2"},
 		Keys: []report.DKIMKeyRecord{
-			{Selector: "selector1", SyntaxOK: true},
-			{Selector: "selector2", SyntaxOK: true},
+			{Selector: "selector1", SyntaxOK: true, KeyType: "rsa", Bits: 2048},
+			{Selector: "selector2", SyntaxOK: true, KeyType: "rsa", Bits: 2048},
 		},
 	})
 	if dkimPassEarned != 10 || dkimPassMax != 10 {
@@ -605,7 +605,7 @@ func TestScoreBinaryChecks(t *testing.T) {
 		SelectorsFound: []string{"old", "s1"},
 		Keys: []report.DKIMKeyRecord{
 			{Selector: "old", Revoked: true, SyntaxOK: true},
-			{Selector: "s1", SyntaxOK: true},
+			{Selector: "s1", SyntaxOK: true, KeyType: "rsa", Bits: 2048},
 		},
 	})
 	if mixedEarned != 10 {
@@ -776,7 +776,7 @@ func TestComputeScoreCapsAt100(t *testing.T) {
 		DMARC:   &report.DMARCResult{Policy: "reject", SyntaxOK: true},
 		DKIM: &report.DKIMResult{
 			SelectorsFound: []string{"s1"},
-			Keys:           []report.DKIMKeyRecord{{Selector: "s1", SyntaxOK: true}},
+			Keys:           []report.DKIMKeyRecord{{Selector: "s1", SyntaxOK: true, KeyType: "rsa", Bits: 2048}},
 		},
 		MTASTS: &report.MTASTSResult{DNSAdvertised: true, PolicyFetched: true, Status: "pass"},
 		TLSRPT: &report.TLSRPTResult{Present: true, Status: "pass", SyntaxOK: true},

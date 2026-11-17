@@ -21,27 +21,24 @@ func Check(ctx context.Context, req Request, deps Deps) report.DMARCResult {
 		return report.DMARCResult{Status: "info", Message: "skipped (input gated)"}
 	}
 
-	name := "_dmarc." + strings.TrimSuffix(domain, ".")
-	txts, err := deps.DNS.LookupTXT(ctx, name)
-	if err != nil {
+	found := discoverPolicy(ctx, domain, deps.DNS)
+	if found.lookupErr != nil {
 		return report.DMARCResult{
 			Present: false,
 			Status:  "fail",
-			Message: fmt.Sprintf("DMARC lookup error: %v", err),
+			Message: fmt.Sprintf("DMARC lookup error: %v", found.lookupErr),
 		}
 	}
-
-	raw, present, txtIssue := selectDMARCTXT(txts)
-	if txtIssue != "" {
-		return report.DMARCResult{
-			Present:  false,
-			Status:   "fail",
-			Message:  "Invalid DMARC DNS publication",
-			Issues:   []string{txtIssue},
-			SyntaxOK: false,
+	if found.policy == nil {
+		if found.authorMulti {
+			return report.DMARCResult{
+				Present:  false,
+				Status:   "fail",
+				Message:  "Invalid DMARC DNS publication",
+				Issues:   []string{found.authorIssue},
+				SyntaxOK: false,
+			}
 		}
-	}
-	if !present {
 		return report.DMARCResult{
 			Present:  false,
 			Pct:      100,
@@ -52,5 +49,5 @@ func Check(ctx context.Context, req Request, deps Deps) report.DMARCResult {
 		}
 	}
 
-	return AnalyzeRaw(raw, req.NullMXProfile)
+	return analyzeRecord(found.policy.Raw, found.policy.Record, found.policy.Domain, found.policy.FromAncestor, req.NullMXProfile)
 }

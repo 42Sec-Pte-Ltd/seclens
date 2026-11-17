@@ -1,6 +1,9 @@
 package rfc4034
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseDS(t *testing.T) {
 	tests := []struct {
@@ -120,5 +123,20 @@ func TestAlgorithmAndDigestWarnings(t *testing.T) {
 	}
 	if DigestTypeWarning(DigestSHA256) != "" {
 		t.Fatal("SHA-256 digest should not warn")
+	}
+	if !AlgorithmDeprecated(AlgECCGOST) || !strings.Contains(AlgorithmWarning(AlgECCGOST), "RFC 9906") {
+		t.Fatal("ECC-GOST should be insecure under RFC 9906")
+	}
+	if !strings.Contains(AlgorithmWarning(AlgRSASHA1), "deprecated") || strings.Contains(AlgorithmWarning(AlgRSASHA1), "RFC 9906") {
+		t.Fatal("RSA/SHA-1 warning changed")
+	}
+	if !DigestTypeDeprecated(DigestGOST) || !strings.Contains(DigestTypeWarning(DigestGOST), "RFC 9906") {
+		t.Fatal("GOST digest should be insecure under RFC 9906")
+	}
+	if !strings.Contains(DigestTypeWarning(DigestSHA1), "deprecated") || strings.Contains(DigestTypeWarning(DigestSHA1), "RFC 9906") {
+		t.Fatal("SHA-1 digest warning changed")
+	}
+	if alg, ok := ParseAlgorithm("ECCGOST"); !ok || alg != AlgECCGOST {
+		t.Fatal("ECCGOST mnemonic")
 	}
 }

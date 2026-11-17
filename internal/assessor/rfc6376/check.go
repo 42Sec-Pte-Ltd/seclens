@@ -76,10 +76,17 @@ func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
 						res.RawRecords[selector] = t
 						parsed := ParseDKIMRecord(t)
 						state := ClassifyKeyState(parsed)
+						bits := 0
+						if parsed.KeyType == "rsa" || parsed.KeyType == "" {
+							if n, ok := RSAPublicKeyBits(parsed.PublicKey); ok {
+								bits = n
+							}
+						}
 						res.Keys = append(res.Keys, report.DKIMKeyRecord{
 							Selector: selector,
 							Version:  parsed.Version,
 							KeyType:  parsed.KeyType,
+							Bits:     bits,
 							Revoked:  state == KeyStateRevoked,
 							TestKey:  state == KeyStateTest,
 							SyntaxOK: parsed.SyntaxOK && state != KeyStateInvalid,
@@ -106,22 +113,23 @@ func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
 		// A concrete selector proves the _domainkey tree exists even if the bare
 		// ENT probe was inconclusive (multi-provider / Black Lies noise).
 		res.DomainKeySubtree = SubtreePresent
-		states := make([]KeyState, 0, len(res.Keys))
+		anyScore := false
+		activeWeak := false
 		for _, k := range res.Keys {
-			switch {
-			case !k.SyntaxOK:
-				states = append(states, KeyStateInvalid)
-			case k.Revoked:
-				states = append(states, KeyStateRevoked)
-			case k.TestKey:
-				states = append(states, KeyStateTest)
-			default:
-				states = append(states, KeyStateActive)
+			if KeyScores(k) {
+				anyScore = true
+			} else if k.SyntaxOK && !k.Revoked && !k.TestKey {
+				activeWeak = true
 			}
+			res.Issues = append(res.Issues, KeyIssues(k)...)
 		}
-		if !HasProductionKey(states) {
+		if !anyScore {
 			res.Status = "warn"
-			res.Message = fmt.Sprintf("%d DKIM selector(s) found but no production keys (revoked or test-only)", len(res.SelectorsFound))
+			if activeWeak {
+				res.Message = fmt.Sprintf("%d DKIM selector(s) found with v=DKIM1", len(res.SelectorsFound))
+			} else {
+				res.Message = fmt.Sprintf("%d DKIM selector(s) found but no production keys (revoked or test-only)", len(res.SelectorsFound))
+			}
 			for _, k := range res.Keys {
 				if k.Revoked {
 					res.Issues = append(res.Issues, fmt.Sprintf("selector %q has revoked key (empty p= per RFC 6376 §3.6.1)", k.Selector))

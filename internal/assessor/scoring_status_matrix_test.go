@@ -133,9 +133,9 @@ var scoringStatusMatrix = []struct {
 	},
 	{
 		protocol:   "DMARC",
-		name:       "warn reject pct=50 scaled",
+		name:       "warn reject pct=50 does not scale",
 		status:     "warn",
-		wantEarned: 13,
+		wantEarned: 25,
 		wantMax:    MaxPointsDMARC,
 		build: func() *report.Report {
 			return &report.Report{DMARC: &report.DMARCResult{
@@ -146,9 +146,9 @@ var scoringStatusMatrix = []struct {
 	},
 	{
 		protocol:   "DMARC",
-		name:       "warn reject pct=0 earns zero",
+		name:       "warn reject pct=0 still earns full policy points",
 		status:     "warn",
-		wantEarned: 0,
+		wantEarned: 25,
 		wantMax:    MaxPointsDMARC,
 		build: func() *report.Report {
 			return &report.Report{DMARC: &report.DMARCResult{
@@ -168,8 +168,8 @@ var scoringStatusMatrix = []struct {
 				Status:         "pass",
 				SelectorsFound: []string{"s1", "s2"},
 				Keys: []report.DKIMKeyRecord{
-					{Selector: "s1", SyntaxOK: true},
-					{Selector: "s2", SyntaxOK: true},
+					{Selector: "s1", SyntaxOK: true, KeyType: "rsa", Bits: 2048},
+					{Selector: "s2", SyntaxOK: true, KeyType: "rsa", Bits: 2048},
 				},
 			}}
 		},

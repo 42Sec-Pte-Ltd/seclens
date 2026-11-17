@@ -37,6 +37,7 @@ func Check(ctx context.Context, req Request, deps Deps) report.DNSSECResult {
 		}
 	}
 	res.SyntaxOK = allDSOK && res.DSPresent
+	res.InsecureOnly = insecureOnlyDS(res.DSPresent, res.DSRecords)
 
 	dnskeyQR, _ := deps.DNS.LookupRRWithMeta(ctx, domain, qtypeDNSKEY)
 	for _, rr := range dnskeyQR.RRs {
@@ -62,4 +63,22 @@ func Check(ctx context.Context, req Request, deps Deps) report.DNSSECResult {
 	EnrichRecommendations(&res)
 	ApplyStatus(&res)
 	return res
+}
+
+func insecureOnlyDS(present bool, records []string) bool {
+	if !present {
+		return false
+	}
+	anyOK := false
+	for _, raw := range records {
+		parsed := rfc4034.ParseDS(raw)
+		if !parsed.SyntaxOK {
+			continue
+		}
+		anyOK = true
+		if !rfc4034.InsecureDS(parsed) {
+			return false
+		}
+	}
+	return anyOK
 }

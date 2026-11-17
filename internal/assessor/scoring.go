@@ -2,9 +2,9 @@ package assessor
 
 import (
 	"math"
-	"strconv"
 	"strings"
 
+	"seclens/internal/assessor/rfc6376"
 	"seclens/internal/assessor/rfc7505"
 	"seclens/internal/report"
 )
@@ -304,11 +304,9 @@ func scoreSPF(spf *report.SPFResult) (earned, max int) {
 	return earned, max
 }
 
-// DMARC points from p=. Invalid syntax scores 0.
+// DMARC points from the applied policy. Invalid syntax scores 0.
 // p=reject or p=quarantine with sp=none deducts PointsDMARCSPNone, floored at 0.
-// Other sp= values do not change points.
-// Full 25/15 requires the policy to apply to 100% of mail (pct omitted or 100).
-// Lower pct scales: int(math.Round(base * pct / 100)). Null-MX uses scoreDMARCNullMX.
+// pct does not change points. Null-MX uses scoreDMARCNullMX.
 func scoreDMARC(dmarc *report.DMARCResult) (earned, max int) {
 	max = MaxPointsDMARC
 	if dmarc == nil || !dmarc.SyntaxOK {
@@ -323,16 +321,7 @@ func scoreDMARC(dmarc *report.DMARCResult) (earned, max int) {
 	default:
 		return 0, max
 	}
-	pct := effectiveDMARCPct(dmarc)
-	switch {
-	case pct >= 100:
-		earned = base
-	case pct <= 0:
-		earned = 0
-	default:
-		earned = int(math.Round(float64(base) * float64(pct) / 100.0))
-	}
-	return deductSPNone(earned, dmarc), max
+	return deductSPNone(base, dmarc), max
 }
 
 func deductSPNone(earned int, dmarc *report.DMARCResult) int {
@@ -349,66 +338,15 @@ func deductSPNone(earned int, dmarc *report.DMARCResult) int {
 	return earned
 }
 
-// effectiveDMARCPct is the RFC 7489 pct applied to mail-profile scoring.
-// Pct>0 is used as-is. Pct==0 with no pct= tag in Raw is omitted → default 100.
-// An explicit pct=0 (any case) is 0.
-func effectiveDMARCPct(dmarc *report.DMARCResult) int {
-	if dmarc == nil {
-		return 100
-	}
-	if dmarc.Pct > 0 {
-		if dmarc.Pct > 100 {
-			return 100
-		}
-		return dmarc.Pct
-	}
-	if pct, ok := parseRawDMARCPct(dmarc.Raw); ok {
-		if pct < 0 {
-			return 0
-		}
-		if pct > 100 {
-			return 100
-		}
-		return pct
-	}
-	return 100
-}
-
-func parseRawDMARCPct(raw string) (pct int, set bool) {
-	if raw == "" {
-		return 0, false
-	}
-	for _, part := range strings.Split(raw, ";") {
-		part = strings.TrimSpace(part)
-		eq := strings.IndexByte(part, '=')
-		if eq <= 0 {
-			continue
-		}
-		if !strings.EqualFold(strings.TrimSpace(part[:eq]), "pct") {
-			continue
-		}
-		val := strings.TrimSpace(part[eq+1:])
-		if val == "" {
-			return 0, true
-		}
-		n, err := strconv.Atoi(val)
-		if err != nil {
-			return 0, true
-		}
-		return n, true
-	}
-	return 0, false
-}
-
-// DKIM: 10 only if at least one production key (SyntaxOK, not revoked, not t=y).
-// 0 if no selectors, wildcard, or only revoked/test keys. ENT subtree alone does not score.
+// DKIM: 10 only if at least one key meets rfc6376.KeyScores (active ed25519, or active RSA of at least 1024 bits).
+// 0 if no selectors, wildcard, or every discovered key fails that rule. ENT subtree alone does not score.
 func scoreDKIM(dkim *report.DKIMResult) (earned, max int) {
 	max = MaxPointsDKIM
 	if dkim == nil || len(dkim.SelectorsFound) == 0 || dkim.WildcardDetected {
 		return 0, max
 	}
 	for _, k := range dkim.Keys {
-		if k.SyntaxOK && !k.Revoked && !k.TestKey {
+		if rfc6376.KeyScores(k) {
 			return max, max
 		}
 	}
@@ -466,7 +404,7 @@ func dnssecFullyValidated(dnssec *report.DNSSECResult) bool {
 }
 
 func dnssecEarnedPoints(dnssec *report.DNSSECResult, max int) int {
-	if dnssec == nil || !dnssec.TLDSupported {
+	if dnssec == nil || !dnssec.TLDSupported || dnssec.InsecureOnly {
 		return 0
 	}
 	if dnssecFullyValidated(dnssec) {

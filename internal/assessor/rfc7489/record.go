@@ -37,6 +37,16 @@ type Record struct {
 	RISet     bool
 	RIInvalid bool
 	RIRaw     string
+
+	// NP is parsed and validated but not applied. The assessed name already exists when Check runs.
+	NP    string
+	NPSet bool
+
+	PSD    string
+	PSDSet bool
+
+	T    string
+	TSet bool
 }
 
 // ParseRecord splits semicolon-separated key=value pairs; duplicate tags use first-wins.
@@ -101,6 +111,15 @@ func ParseRecord(raw string) Record {
 				rec.RIInvalid = true
 				rec.RIRaw = val
 			}
+		case "np":
+			rec.NP = strings.ToLower(val)
+			rec.NPSet = true
+		case "psd":
+			rec.PSD = strings.ToLower(val)
+			rec.PSDSet = true
+		case "t":
+			rec.T = strings.ToLower(val)
+			rec.TSet = true
 		}
 	}
 	return rec
