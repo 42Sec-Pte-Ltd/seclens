@@ -49,7 +49,9 @@ type Report struct {
 	// "nxdomain" means the name does not exist. Score and band are then absent.
 	Status string `json:"status,omitempty"`
 	// Message is the short reason for Status, for example "not assessable".
-	Message string `json:"message,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	MessageRef *CopyRef  `json:"messageRef,omitempty"`
+	ErrorRefs  []CopyRef `json:"errorRefs,omitempty"`
 
 	// Listing selects public surface lifetime.
 	// ListingCorpus: durable corpus entry.
@@ -309,6 +311,8 @@ type SPFResult struct {
 	Issues               []string
 	Status               string // "pass", "warn", "fail", "info"
 	Message              string
+	MessageRef           *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs            []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (SPF=20)
@@ -332,22 +336,25 @@ type SPFChainEntry struct {
 
 // DMARCResult captures DMARC posture (RFC 7489 assessor in internal/assessor/rfc7489).
 type DMARCResult struct {
-	Present   bool
-	Raw       string
-	Version   string
-	Policy    string // none, quarantine, reject
-	SubPolicy string // sp= (for subdomains)
-	Pct       int
-	RUA       []string // rua= reporting URIs
-	RUF       []string
-	ADKIM     string // r or s
-	ASPF      string
-	FO        string // fo= failure reporting options (when explicitly set)
-	RI        int    // ri= reporting interval seconds (when explicitly set)
-	SyntaxOK  bool   // true when v=DMARC1 and required tags pass RFC 7489 §6.3 syntax
-	Issues    []string
-	Status    string
-	Message   string
+	Present      bool
+	Raw          string
+	Version      string
+	Policy       string // disposition for this name, after sp selection and t
+	PolicyDomain string // name where the TXT was found, without _dmarc
+	SubPolicy    string // sp= as published (not the applied disposition)
+	Pct          int
+	RUA          []string // rua= reporting URIs
+	RUF          []string
+	ADKIM        string // r or s
+	ASPF         string
+	FO           string // fo= failure reporting options (when explicitly set)
+	RI           int    // ri= reporting interval seconds (when explicitly set)
+	SyntaxOK     bool   // true when v=DMARC1 and required tags pass RFC 7489 §6.3 syntax
+	Issues       []string
+	Status       string
+	Message      string
+	MessageRef   *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs    []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DMARC=25)
@@ -358,6 +365,7 @@ type DKIMKeyRecord struct {
 	Selector string
 	Version  string
 	KeyType  string
+	Bits     int // RSA modulus bit length, 0 if not measured
 	Revoked  bool
 	TestKey  bool
 	SyntaxOK bool
@@ -373,6 +381,8 @@ type DKIMResult struct {
 	Issues           []string
 	Status           string
 	Message          string
+	MessageRef       *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs        []CopyRef `json:"issueRefs,omitempty"`
 	WildcardDetected bool
 	// DomainKeySubtree is evidence-only: "present" | "absent" | "unknown".
 	// Classified via bare _domainkey + canary RCODEs; never awards score points alone.
@@ -404,6 +414,8 @@ type MTASTSResult struct {
 	Issues            []string
 	Status            string
 	Message           string
+	MessageRef        *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs         []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (MTA-STS=15)
@@ -416,6 +428,8 @@ type NullMXResult struct {
 	Violation    string // None, MixedMX, MultipleMX, WrongPreference, WrongExchange
 	Posture      string // MailEnabled, NullMXOnly, MixedInvalid, NoMX
 	Issues       []string
+	MessageRef   *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs    []CopyRef `json:"issueRefs,omitempty"`
 	EarnedPoints int
 	MaxPoints    int
 }
@@ -429,12 +443,16 @@ type DNSSECResult struct {
 	ResolverAD    bool     // AD bit from DoH resolver on probe lookup
 	// ADCheck is "observed", "absent", or "n/a".
 	// "n/a" means the resolver does not validate, so a missing AD bit is not a failure.
-	ADCheck      string `json:"adCheck,omitempty"`
-	SyntaxOK     bool   // all published DS records parse cleanly
-	TLDSupported bool   // false when parent TLD does not publish DS/DNSKEY
+	ADCheck  string `json:"adCheck,omitempty"`
+	SyntaxOK bool   // all published DS records parse cleanly
+	// InsecureOnly is true when DS is present and every syntax-ok DS is ECC-GOST or GOST R 34.11-94.
+	InsecureOnly bool
+	TLDSupported bool // false when parent TLD does not publish DS/DNSKEY
 	Issues       []string
 	Status       string
 	Message      string
+	MessageRef   *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs    []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DNSSEC=10 mail / 15 null_mx)
@@ -472,6 +490,8 @@ type DANEResult struct {
 	Issues          []string
 	Status          string
 	Message         string
+	MessageRef      *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs       []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DANE=10)
@@ -489,6 +509,8 @@ type TLSRPTResult struct {
 	Issues            []string
 	Status            string
 	Message           string
+	MessageRef        *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs         []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (TLS-RPT=10)
@@ -510,6 +532,8 @@ type BIMIResult struct {
 	Logo        *BIMILogo
 	Certificate *BIMICert
 	Findings    []string
+	MessageRef  *CopyRef  `json:"messageRef,omitempty"`
+	FindingRefs []CopyRef `json:"findingRefs,omitempty"`
 }
 
 // BIMILogo is a size-capped fetch of the l= document plus SVG Tiny PS hints.

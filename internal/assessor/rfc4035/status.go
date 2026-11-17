@@ -16,6 +16,11 @@ func ApplyStatus(res *report.DNSSECResult) {
 		return
 	}
 	adNA := res.ADCheck == report.ADCheckNA
+	if res.InsecureOnly {
+		res.Status = "warn"
+		res.Message = "DNSSEC DS records use only ECC-GOST or GOST R 34.11-94, which RFC 9906 treats as insecure"
+		return
+	}
 	if res.DSPresent && res.DNSKEYPresent && (adNA || resolverValidated(res)) {
 		res.Status = "pass"
 		if adNA {

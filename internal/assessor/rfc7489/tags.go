@@ -28,6 +28,18 @@ func ValidateTags(rec Record) (syntaxOK bool, issues []string) {
 		issues = append(issues, "unknown sp= value: "+rec.SubPolicy)
 	}
 
+	if rec.NPSet && !validPolicies[rec.NP] {
+		issues = append(issues, "unknown np= value: "+rec.NP)
+	}
+
+	if rec.PSDSet && rec.PSD != "y" && rec.PSD != "n" && rec.PSD != "u" {
+		issues = append(issues, "unknown psd= value: "+rec.PSD)
+	}
+
+	if rec.TSet && rec.T != "y" && rec.T != "n" {
+		issues = append(issues, "unknown t= value: "+rec.T)
+	}
+
 	pct := defaultPct
 	if rec.PctSet {
 		pct = rec.Pct

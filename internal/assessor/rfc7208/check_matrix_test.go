@@ -3,6 +3,7 @@ package rfc7208
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"seclens/internal/assessor/testutil"
@@ -114,19 +115,23 @@ func TestCheck_Matrix(t *testing.T) {
 			name:   "macro include domain-spec not PermError",
 			domain: matrixDomain,
 			dns: testutil.MockTXT{
-				matrixDomain:              {"v=spf1 include:%{d}.spf.example.com -all"},
-				"%{d}.spf.example.com":    {"v=spf1 ip4:203.0.113.5 -all"},
+				matrixDomain:                      {"v=spf1 include:%{d}.spf.example.com -all"},
+				matrixDomain + ".spf.example.com": {"v=spf1 ip4:203.0.113.5 -all"},
 			},
 			wantStatus: "pass",
 			check: func(t *testing.T, res report.SPFResult) {
 				t.Helper()
 				for _, iss := range res.Issues {
-					if iss == `invalid include domain-spec "%{d}.spf.example.com" (PermError per RFC 7208)` {
+					if strings.Contains(iss, "invalid include domain-spec") {
 						t.Fatalf("macro domain-spec must not PermError: %v", res.Issues)
 					}
 				}
-				if _, ok := res.IncludedRaws["%{d}.spf.example.com"]; !ok {
-					t.Fatalf("macro include should be followed; IncludedRaws=%v", res.IncludedRaws)
+				expanded := matrixDomain + ".spf.example.com"
+				if _, ok := res.IncludedRaws[expanded]; !ok {
+					t.Fatalf("macro include should be followed at %s; IncludedRaws=%v", expanded, res.IncludedRaws)
+				}
+				if _, ok := res.IncludedRaws["%{d}.spf.example.com"]; ok {
+					t.Fatalf("literal %%{d} name must not be queried; IncludedRaws=%v", res.IncludedRaws)
 				}
 			},
 		},
@@ -223,7 +228,7 @@ func TestCheck_Matrix(t *testing.T) {
 			name:   "include target multiple SPF fail",
 			domain: matrixDomain,
 			dns: testutil.MockTXT{
-				matrixDomain:     {"v=spf1 include:bad.example.com -all"},
+				matrixDomain:      {"v=spf1 include:bad.example.com -all"},
 				"bad.example.com": {"v=spf1 -all", "v=spf1 ~all"},
 			},
 			wantStatus:    "fail",

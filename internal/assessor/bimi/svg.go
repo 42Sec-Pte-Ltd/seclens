@@ -2,11 +2,16 @@ package bimi
 
 import (
 	"bytes"
+	"compress/gzip"
+	"io"
 	"regexp"
 	"strings"
 
 	"seclens/internal/report"
 )
+
+// svgUncompressedCap bounds a gzip bomb inside an SVGZ logo. The fetch cap stays 32 KiB.
+const svgUncompressedCap = 256 * 1024
 
 var titleRE = regexp.MustCompile(`(?i)<title[^>]*>([^<]*)</title>`)
 
@@ -44,6 +49,7 @@ func svgDocument(raw string) string {
 
 // InspectLogo reports content-type and SVG Tiny PS hints. It does not schema-validate.
 func InspectLogo(body []byte, contentType string) report.BIMILogo {
+	body = maybeGunzipLogo(body, contentType)
 	out := report.BIMILogo{
 		ContentType: contentType,
 		Bytes:       len(body),
@@ -58,6 +64,35 @@ func InspectLogo(body []byte, contentType string) report.BIMILogo {
 		out.HasTitle = true
 	}
 	return out
+}
+
+func maybeGunzipLogo(body []byte, contentType string) []byte {
+	magic := len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b
+	if !magic && !strings.Contains(strings.ToLower(contentType), "gzip") {
+		return body
+	}
+	out, err := gunzipLimited(body, svgUncompressedCap)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+func gunzipLimited(body []byte, limit int) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	var buf bytes.Buffer
+	n, err := io.Copy(&buf, io.LimitReader(zr, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if n > int64(limit) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return buf.Bytes(), nil
 }
 
 func logoFindings(l report.BIMILogo) []string {

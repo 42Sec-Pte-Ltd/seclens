@@ -1,0 +1,7 @@
+data/
+scripts/
+domains*.txt
+.env
+/seclens
+*.test
+.DS_Store

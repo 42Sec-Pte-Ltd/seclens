@@ -22,6 +22,9 @@ func EnrichRecommendations(res *report.DNSSECResult) {
 	if res.DSPresent && res.DNSKEYPresent && res.ADCheck != report.ADCheckNA && !resolverValidated(res) {
 		res.Issues = append(res.Issues, "resolver did not return AD (Authenticated Data) — SecLens observed no AD bit and does not perform its own cryptographic chain validation")
 	}
+	if res.InsecureOnly {
+		res.Issues = append(res.Issues, "DNSSEC DS records use only ECC-GOST or GOST R 34.11-94, which RFC 9906 treats as insecure")
+	}
 	for _, raw := range res.DSRecords {
 		parsed := rfc4034.ParseDS(raw)
 		if !parsed.SyntaxOK {

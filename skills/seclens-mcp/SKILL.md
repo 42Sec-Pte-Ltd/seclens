@@ -22,16 +22,42 @@ Do not invent scores. Do not mix live Pulse / MCP results with the frozen Top-1M
 
 ## Transport
 
-Prefer the SecLens MCP if it is already connected (`assess_domain`, `get_result`, `get_summary`). If it is not connected, call the same JSON-RPC over HTTP:
+Prefer the SecLens MCP if it is already connected (`assess_domain`, `get_result`, `get_summary`). If it is not connected, call the same JSON-RPC over HTTP.
+
+Send a modern `tools/call` with `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name`.
 
 ```http
-POST /mcp
+POST /mcp HTTP/1.1
 Content-Type: application/json
 Accept: application/json, text/event-stream
-MCP-Protocol-Version: 2025-03-26
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: tools/call
+Mcp-Name: get_result
+
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "get_result",
+    "arguments": {
+      "domain": "example.com"
+    },
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": {
+        "name": "example",
+        "version": "1.0.0"
+      },
+      "io.modelcontextprotocol/clientCapabilities": {}
+    }
+  }
+}
 ```
 
-Server speaks protocol `2025-06-18`. No session header required. Identity is `anonymous`; `/oauth/token` returns `unsupported_grant_type`. Do not register.
+`MCP-Protocol-Version` must equal `io.modelcontextprotocol/protocolVersion`. `Mcp-Method` must equal the JSON-RPC `method`. On `tools/call`, `Mcp-Name` must equal `params.name`.
+
+`initialize` still answers `2025-06-18` for an older client. No session header is required. Identity is `anonymous`. `/oauth/token` returns `unsupported_grant_type`. Do not register.
 
 If a GET to `/api/result/{domain}` returns 403, use the MCP `get_result` tool instead.
 
@@ -63,7 +89,7 @@ Profiles (each sums to 100):
 
 Grades: Poor 0–39, Fair 40–69, Good 70–89, Excellent 90–100.
 
-Points reward **enforcement**, not a published record. `p=none` is decoration (0 on DMARC). `p=reject` at 100% mail is the DMARC full score. `Status` is `pass` / `warn` / fail-style; `EarnedPoints` / `MaxPoints` is what you quote.
+Points reward **enforcement**, not a published record. `p=none` is decoration (0 on DMARC). `p=reject` is the DMARC full score. `pct` does not change the points. `Status` is `pass` / `warn` / fail-style; `EarnedPoints` / `MaxPoints` is what you quote.
 
 `listing: ephemeral` means a public 24-hour result. After that, `get_result` may return expired; re-assess.
 

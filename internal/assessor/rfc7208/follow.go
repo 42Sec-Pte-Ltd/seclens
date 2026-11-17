@@ -65,7 +65,7 @@ func checkWithRedirects(ctx context.Context, deps Deps, domain string, depth int
 	}
 
 	// Always follow direct includes published on the parent record, even when redirect was followed.
-	followIncludes(ctx, deps, depth, parentIncludes, &res, lookups)
+	followIncludes(ctx, deps, domain, depth, parentIncludes, &res, lookups)
 
 	appendRedirectChainRecommendation(&res)
 	enforceLookupLimit(&res)
@@ -76,7 +76,12 @@ func checkWithRedirects(ctx context.Context, deps Deps, domain string, depth int
 }
 
 func followRedirect(ctx context.Context, deps Deps, domain string, depth int, raw string, parentIncludes []string, res *report.SPFResult, lookups *int) {
-	target := strings.ToLower(strings.TrimSpace(res.RedirectTarget))
+	target, ok := expandDomainMacros(res.RedirectTarget, domain)
+	if !ok {
+		res.Issues = append(res.Issues, "redirect not evaluated: macro requires an SMTP client")
+		return
+	}
+	target = strings.ToLower(strings.TrimSpace(target))
 	if target == "" || target == strings.ToLower(strings.TrimSpace(domain)) {
 		return
 	}
@@ -120,11 +125,17 @@ func followRedirect(ctx context.Context, deps Deps, domain string, depth int, ra
 	res.RedirectTarget = target
 }
 
-func followIncludes(ctx context.Context, deps Deps, depth int, parentIncludes []string, res *report.SPFResult, lookups *int) {
+func followIncludes(ctx context.Context, deps Deps, domain string, depth int, parentIncludes []string, res *report.SPFResult, lookups *int) {
 	for _, inc := range parentIncludes {
 		if *lookups > maxSPFDNSLookups {
 			break
 		}
+		expanded, ok := expandDomainMacros(inc, domain)
+		if !ok {
+			res.Issues = append(res.Issues, "include not evaluated: macro requires an SMTP client")
+			continue
+		}
+		inc = strings.ToLower(strings.TrimSpace(expanded))
 		if !deps.Gate.ValidMechanismDomain(inc) {
 			continue
 		}

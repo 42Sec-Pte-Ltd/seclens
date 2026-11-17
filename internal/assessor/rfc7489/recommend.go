@@ -16,5 +16,5 @@ func RecommendedRecord(domain string, nullMXProfile bool) string {
 	if nullMXProfile {
 		return "v=DMARC1; p=reject"
 	}
-	return fmt.Sprintf("v=DMARC1; p=reject; rua=mailto:dmarc@%s; pct=100; adkim=r; aspf=r", domain)
+	return fmt.Sprintf("v=DMARC1; p=reject; rua=mailto:dmarc@%s; adkim=r; aspf=r", domain)
 }

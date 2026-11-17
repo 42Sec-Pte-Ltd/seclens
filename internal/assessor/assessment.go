@@ -239,6 +239,7 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 	r.ApplicableMax = ComputeApplicableMax(r)
 	r.Score = ComputeScore(r)
 	PopulateProfileFields(&r)
+	report.AttachCopyRefs(&r)
 	if r.Profile == ProfileNXDOMAIN {
 		r.Band = ""
 	} else {

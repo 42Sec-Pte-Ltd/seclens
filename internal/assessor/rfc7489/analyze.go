@@ -1,7 +1,6 @@
 package rfc7489
 
 import (
-	"fmt"
 	"strings"
 
 	"seclens/internal/report"
@@ -9,24 +8,26 @@ import (
 
 // AnalyzeRaw parses, validates, and analyzes a raw DMARC TXT value (no DNS lookup).
 func AnalyzeRaw(raw string, nullMXProfile bool) report.DMARCResult {
-	rec := ParseRecord(raw)
+	return analyzeRecord(raw, ParseRecord(raw), "", false, nullMXProfile)
+}
+
+func analyzeRecord(raw string, rec Record, policyDomain string, inherited, nullMXProfile bool) report.DMARCResult {
 	tagOK, tagIssues := ValidateTags(rec)
 	uriIssues := ValidateURIs(rec)
 
 	res := report.DMARCResult{
-		Present:  true,
-		Raw:      raw,
-		Pct:      EffectivePct(rec),
-		Status:   "info",
-		SyntaxOK: tagOK,
+		Present:      true,
+		Raw:          raw,
+		PolicyDomain: policyDomain,
+		Pct:          EffectivePct(rec),
+		Status:       "info",
+		SyntaxOK:     tagOK,
 	}
 
 	if rec.VersionSet {
 		res.Version = strings.ToLower(rec.Version)
 	}
-	if rec.PolicySet {
-		res.Policy = rec.Policy
-	}
+	res.Policy = appliedPolicy(rec, inherited)
 	if rec.SubPolicySet {
 		res.SubPolicy = rec.SubPolicy
 	}
@@ -47,6 +48,9 @@ func AnalyzeRaw(raw string, nullMXProfile bool) report.DMARCResult {
 
 	res.Issues = append(res.Issues, tagIssues...)
 	res.Issues = append(res.Issues, uriIssues...)
+	if inherited && policyDomain != "" {
+		res.Issues = append(res.Issues, "DMARC policy inherited from "+policyDomain)
+	}
 
 	if !tagOK {
 		res.Status = "fail"
@@ -88,9 +92,6 @@ func AnalyzeRaw(raw string, nullMXProfile bool) report.DMARCResult {
 		domainPolActive := res.Policy != "none" && res.Policy != ""
 		if domainPolActive && len(res.RUA) == 0 {
 			res.Issues = append(res.Issues, "no rua= reporting address — you will not see aggregate reports of spoofing attempts")
-		}
-		if res.Pct < 100 && domainPolActive {
-			res.Issues = append(res.Issues, fmt.Sprintf("pct=%d — only %d%% of mail is subject to the policy (common during rollout)", res.Pct, res.Pct))
 		}
 	}
 
