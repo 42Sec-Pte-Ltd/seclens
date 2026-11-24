@@ -167,6 +167,7 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 	}
 
 	ch := make(chan result, 1)
+	sess := newSMTPSession()
 
 	go func() {
 		res := result{}
@@ -193,7 +194,10 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 			go func() { defer cwg.Done(); res.spf = CheckSPF(ctx, domain) }()
 			go func() { defer cwg.Done(); res.dmarc = CheckDMARC(ctx, domain) }()
 			go func() { defer cwg.Done(); res.dkim = CheckDKIM(ctx, domain, mxHosts) }()
-			go func() { defer cwg.Done(); res.mtasts = checkMTASTS(ctx, domain, mxHosts, opts.NoMTASTSFetch) }()
+			go func() {
+				defer cwg.Done()
+				res.mtasts = checkMTASTSSession(ctx, domain, mxHosts, opts.NoMTASTSFetch, sess)
+			}()
 			go func() { defer cwg.Done(); res.tlsrpt = CheckTLSRPT(ctx, domain) }()
 			go func() { defer cwg.Done(); res.dane = CheckDANE(ctx, domain, mxHosts) }()
 			go func() { defer cwg.Done(); res.dnssec = CheckDNSSEC(ctx, domain) }()
@@ -234,6 +238,7 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 		r.Errors = append(r.Errors, fmt.Sprintf("MX host list capped at %d (lowest preference first); %d additional MX not assessed", maxAssessedMXHosts, mxOmitted))
 		constrainCappedMXChecks(&r)
 	}
+	applyDANELive(ctx, &r, sess)
 
 	PopulateCheckScores(&r)
 	r.ApplicableMax = ComputeApplicableMax(r)

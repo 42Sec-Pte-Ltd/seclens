@@ -15,7 +15,7 @@ type Request struct {
 	SkipPolicyFetch bool
 }
 
-// Check evaluates MTA-STS per RFC 8461 (DNS TXT + HTTPS policy + MX matching).
+// Check evaluates MTA-STS per RFC 8461 (DNS TXT, HTTPS policy, MX match, MX STARTTLS).
 func Check(ctx context.Context, req Request, deps Deps) report.MTASTSResult {
 	domain := strings.ToLower(strings.TrimSpace(req.Domain))
 	if !deps.Gate.ValidShape(domain) || !deps.Gate.Allowed(domain) {
@@ -130,5 +130,6 @@ func Check(ctx context.Context, req Request, deps Deps) report.MTASTSResult {
 		res.Issues = append(res.Issues, fmt.Sprintf("max_age=%d is quite short (RFC 8461 §3.2 recommends weeks or greater; assessor flags <86400)", policy.maxAge))
 	}
 
+	considerMXTLS(ctx, &res, deps, req.MXHosts)
 	return res
 }

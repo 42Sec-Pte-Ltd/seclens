@@ -93,7 +93,7 @@ Points reward **enforcement**, not a published record. `p=none` is decoration (0
 
 `listing: ephemeral` means a public 24-hour result. After that, `get_result` may return expired; re-assess.
 
-Do not quote `dnsTrace` unless someone asked how the lookup was done. No SMTP is sent; MTA-STS is one HTTPS policy fetch.
+Do not quote `dnsTrace` unless someone asked how the lookup was done. No mail is sent. When port 25 is reachable the assessor opens one passive SMTP session per probed MX (greeting, EHLO, STARTTLS, certificate, QUIT) for MTA-STS and DANE. MTA-STS also fetches one HTTPS policy file. Unreachable port 25 stays not verified.
 
 ## Number hygiene
 

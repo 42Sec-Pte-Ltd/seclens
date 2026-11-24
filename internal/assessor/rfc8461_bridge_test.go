@@ -18,7 +18,22 @@ func TestCheckMTASTS42sec(t *testing.T) {
 	if !res.MXCoverageOK {
 		t.Fatalf("MXCoverageOK=false issues=%v", res.Issues)
 	}
-	if res.Status != "pass" && res.Status != "warn" {
+	switch res.Status {
+	case "pass", "warn":
+	case "fail":
+		if res.MXTLS == nil {
+			t.Fatalf("fail without an MX TLS result: message=%q", res.Message)
+		}
+		sawValidationError := false
+		for _, h := range res.MXTLS.Hosts {
+			if h.Error != "" && h.Error != "unreachable" {
+				sawValidationError = true
+			}
+		}
+		if !sawValidationError {
+			t.Fatalf("fail without a certificate error: %+v", res.MXTLS)
+		}
+	default:
 		t.Fatalf("status=%q message=%q issues=%v", res.Status, res.Message, res.Issues)
 	}
 	if !res.DNSIDValid {

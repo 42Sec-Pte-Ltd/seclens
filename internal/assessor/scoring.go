@@ -353,10 +353,10 @@ func scoreDKIM(dkim *report.DKIMResult) (earned, max int) {
 	return 0, max
 }
 
-// MTA-STS tier: 0 / 5 (DNS) / 10 (policy body) / 15 (RFC 8461 full pass).
+// MTA-STS tier: 0 (absent or fail) / 5 (DNS) / 10 (policy body) / 15 (full pass).
 func scoreMTASTS(mtasts *report.MTASTSResult) (earned, max int) {
 	max = MaxPointsMTASTS
-	if mtasts == nil || !mtasts.DNSAdvertised {
+	if mtasts == nil || !mtasts.DNSAdvertised || mtasts.Status == "fail" {
 		return 0, max
 	}
 	if mtasts.Status == "pass" {
@@ -383,14 +383,14 @@ func scoreTLSRPT(tlsrpt *report.TLSRPTResult) (earned, max int) {
 	return 5, max
 }
 
-// scoreDANE awards tiered DANE points (DNS TLSA only; no SMTP or certificate match):
-//   - 0 when no TLSA is advertised
+// scoreDANE awards tiered DANE points:
+//   - 0 when no TLSA is advertised, or live DNSSEC-validated TLSA does not match
 //   - 5 when TLSA is present for any MX host
 //   - 10 when all MX hosts are covered, syntax is OK, and DNSSECValidated
 //     (DS+DNSKEY+resolver AD observed; set post-enrich)
 func scoreDANE(dane *report.DANEResult) (earned, max int) {
 	max = MaxPointsDANE
-	if dane == nil || len(dane.AdvertisedFor) == 0 {
+	if dane == nil || len(dane.AdvertisedFor) == 0 || dane.LiveBreaksDelivery() {
 		return 0, max
 	}
 	if dane.MXCovered && dane.SyntaxOK && dane.DNSSECValidated {
