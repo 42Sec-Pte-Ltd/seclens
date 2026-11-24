@@ -73,6 +73,30 @@ var findingPatterns = []findingPattern{
 	{regexp.MustCompile(`^DNS advertises MTA-STS but policy file could not be fetched: (.+)$`), "mtasts.issue.fetch", func(m []string) map[string]any {
 		return map[string]any{"reason": m[1]}
 	}},
+	{regexp.MustCompile(`^(.+) Senders that honour MTA-STS, including Gmail, will refuse delivery\.$`), "mtasts.message.mx-tls-refuse", func(m []string) map[string]any {
+		return map[string]any{"detail": m[1]}
+	}},
+	{regexp.MustCompile(`^(.+) mode=testing does not block mail yet\. Enforce would refuse delivery\.$`), "mtasts.message.mx-tls-would-refuse", func(m []string) map[string]any {
+		return map[string]any{"detail": m[1]}
+	}},
+	{regexp.MustCompile(`^(.+) Senders that validate DANE will refuse delivery\.$`), "dane.message.live-refuse", func(m []string) map[string]any {
+		return map[string]any{"detail": m[1]}
+	}},
+	{regexp.MustCompile(`^MX TLS not verified \(port 25 unreachable from scanner\)$`), "mtasts.issue.mx-tls-not-verified", func([]string) map[string]any {
+		return map[string]any{"port": 25}
+	}},
+	{regexp.MustCompile(`^MX certificate expires in under 14 days\.$`), "mtasts.issue.mx-cert-expires-soon", func([]string) map[string]any {
+		return map[string]any{"days": 14}
+	}},
+	{regexp.MustCompile(`^MX accepts TLS 1\.0 or TLS 1\.1\.$`), "mtasts.issue.mx-legacy-tls", func([]string) map[string]any {
+		return map[string]any{"legacyA": "TLS 1.0", "legacyB": "TLS 1.1"}
+	}},
+	{regexp.MustCompile(`^A DNSSEC-validated TLSA record does not match the certificate presented on port 25\.$`), "dane.issue.live-tlsa-mismatch", func([]string) map[string]any {
+		return map[string]any{"port": 25}
+	}},
+	{regexp.MustCompile(`^TLSA certificate usage 0 or 1 is not used for SMTP \(RFC 7672\)\. Publish usage 3 \(DANE-EE\) or 2 \(DANE-TA\)\.$`), "dane.issue.pkix-usage-unused", func([]string) map[string]any {
+		return map[string]any{"pkixTA": 0, "pkixEE": 1, "daneEE": 3, "daneTA": 2}
+	}},
 }
 
 func atoi(s string) int {

@@ -1,0 +1,53 @@
+{
+  "DNSAdvertised": true,
+  "PolicyFetched": true,
+  "RawDNSTXT": "v=STSv1; id=20261123000000Z;",
+  "RawPolicy": "version: STSv1\nmode: enforce\nmx: mail.kbarthel.de\nmax_age: 86400\n",
+  "Version": "STSv1",
+  "Mode": "enforce",
+  "MXPatterns": [
+    "mail.kbarthel.de"
+  ],
+  "MaxAge": 86400,
+  "MXCoverageOK": true,
+  "PolicyID": "20261123000000Z",
+  "DNSIDValid": true,
+  "PolicySyntaxOK": true,
+  "MXTLS": {
+    "Verified": false,
+    "Hosts": [
+      {
+        "Host": "mail.kbarthel.de",
+        "Reachable": true,
+        "TLSVersion": "TLS1.3",
+        "Names": [
+          "*.1blu.de",
+          "1blu.de"
+        ],
+        "NotAfter": "2027-01-01T00:00:00Z",
+        "Error": "hostname_mismatch"
+      }
+    ]
+  },
+  "policyFetch": "fetched",
+  "RecommendedPolicy": "",
+  "RecommendedDNSTXT": "",
+  "Issues": [
+    "Install a certificate that covers the MX hostname, or publish mode: testing until that is fixed. Add TLS-RPT so you receive failure reports."
+  ],
+  "Status": "fail",
+  "Message": "mail.kbarthel.de presents a certificate for *.1blu.de, 1blu.de. Senders that honour MTA-STS, including Gmail, will refuse delivery.",
+  "messageRef": {
+    "code": "mtasts.message.mx-tls-refuse",
+    "params": {
+      "detail": "mail.kbarthel.de presents a certificate for *.1blu.de, 1blu.de."
+    }
+  },
+  "issueRefs": [
+    {
+      "code": "mtasts.issue.mx-tls-fix"
+    }
+  ],
+  "EarnedPoints": 0,
+  "MaxPoints": 15
+}

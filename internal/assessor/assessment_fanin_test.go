@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,13 +25,18 @@ func installTestDoH(t *testing.T, srv *httptest.Server) {
 	defaultResolverMu.Lock()
 	oldClient := DefaultClient
 	oldKey := defaultResolverKey
+	oldDial := smtpDialHook
 	DefaultClient = c
 	defaultResolverKey = "test-doh-" + srv.URL
+	smtpDialHook = func(context.Context, string, string) (net.Conn, error) {
+		return nil, fmt.Errorf("smtp disabled in doh test")
+	}
 	defaultResolverMu.Unlock()
 	t.Cleanup(func() {
 		defaultResolverMu.Lock()
 		DefaultClient = oldClient
 		defaultResolverKey = oldKey
+		smtpDialHook = oldDial
 		defaultResolverMu.Unlock()
 	})
 }

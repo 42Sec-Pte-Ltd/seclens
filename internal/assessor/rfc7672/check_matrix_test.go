@@ -2,8 +2,11 @@ package rfc7672
 
 import (
 	"context"
+	"crypto/x509"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"seclens/internal/report"
 )
@@ -184,6 +187,104 @@ func TestFetchTLSA_CNAMEDepthExceeded(t *testing.T) {
 	}
 	if len(qr.RRs) != 0 {
 		t.Fatalf("expected no TLSA RRs, got %v", qr.RRs)
+	}
+}
+
+func TestLiveTLSAMatrix(t *testing.T) {
+	now := time.Now()
+	ca, caKey := mintCA(t, now)
+	leaf := mintLeafCert(t, ca, caKey, []string{"mx.example.com"}, now.Add(-time.Hour), now.Add(24*time.Hour))
+	good := TLSAParsed{
+		Usage: usageDANEEE, Selector: selectorSPKI, MatchingType: matchSHA256,
+		AssociationData: assocHex(t, leaf, selectorSPKI, matchSHA256), SyntaxOK: true,
+	}
+	raw := fmt.Sprintf("3 1 1 %s", good.AssociationData)
+	base := func() *report.DANEResult {
+		return &report.DANEResult{
+			AdvertisedFor:   []string{"mx.example.com"},
+			ParsedRecords:   map[string][]report.TLSARecord{"mx.example.com": {{Raw: raw, Usage: 3, Selector: 1, MatchingType: 1, SyntaxOK: true}}},
+			MXCovered:       true,
+			SyntaxOK:        true,
+			DNSSECValidated: true,
+			Status:          "pass",
+			Message:         "DANE TLSA published for all public MX hosts; resolver AD observed",
+		}
+	}
+	tests := []struct {
+		name   string
+		host   LiveMX
+		dnssec bool
+		want   string
+		status string
+	}{
+		{
+			name:   "unreachable keeps pass",
+			host:   LiveMX{Name: "mx.example.com", Probed: true, Rec: report.MXTLSHost{Error: report.MXTLSErrUnreachable}},
+			dnssec: true,
+			want:   report.DANELiveNotVerified,
+			status: "pass",
+		},
+		{
+			name: "match",
+			host: LiveMX{Name: "mx.example.com", Probed: true, Certs: []*x509.Certificate{leaf}, Rec: report.MXTLSHost{
+				Reachable: true, STARTTLS: report.MXTLSSTARTTLSOffered,
+			}},
+			dnssec: true,
+			want:   report.DANELiveMatch,
+			status: "pass",
+		},
+		{
+			name: "mismatch fails",
+			host: LiveMX{Name: "mx.example.com", Probed: true, Certs: []*x509.Certificate{mintLeafCert(t, ca, caKey, []string{"mx.example.com"}, now.Add(-time.Hour), now.Add(time.Hour))}, Rec: report.MXTLSHost{
+				Reachable: true, STARTTLS: report.MXTLSSTARTTLSOffered,
+			}},
+			dnssec: true,
+			want:   report.DANELiveMismatch,
+			status: "fail",
+		},
+		{
+			name: "plaintext fails",
+			host: LiveMX{Name: "mx.example.com", Probed: true, Rec: report.MXTLSHost{
+				Reachable: true, STARTTLS: report.MXTLSSTARTTLSPlain, Error: report.MXTLSErrNoSTARTTLS,
+			}},
+			dnssec: true,
+			want:   report.DANELivePlaintext,
+			status: "fail",
+		},
+		{
+			name: "mismatch without dnssec keeps pass",
+			host: LiveMX{Name: "mx.example.com", Probed: true, Certs: []*x509.Certificate{mintLeafCert(t, ca, caKey, []string{"mx.example.com"}, now.Add(-time.Hour), now.Add(time.Hour))}, Rec: report.MXTLSHost{
+				Reachable: true, STARTTLS: report.MXTLSSTARTTLSOffered,
+			}},
+			dnssec: false,
+			want:   report.DANELiveMismatch,
+			status: "pass",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dane := base()
+			dane.DNSSECValidated = tt.dnssec
+			ApplyLive(dane, "example.com", []LiveMX{tt.host}, now)
+			if len(dane.Hosts) != 1 || dane.Hosts[0].Live != tt.want {
+				t.Fatalf("hosts=%+v", dane.Hosts)
+			}
+			if dane.Status != tt.status {
+				t.Fatalf("status=%s want %s message=%q", dane.Status, tt.status, dane.Message)
+			}
+		})
+	}
+
+	pkix := base()
+	pkix.ParsedRecords = map[string][]report.TLSARecord{
+		"mx.example.com": {{Raw: "1 1 1 " + strings.Repeat("ab", 32), Usage: 1, Selector: 1, MatchingType: 1, SyntaxOK: true}},
+	}
+	ApplyLive(pkix, "example.com", []LiveMX{{
+		Name: "mx.example.com", Probed: true, Certs: []*x509.Certificate{leaf},
+		Rec: report.MXTLSHost{Reachable: true, STARTTLS: report.MXTLSSTARTTLSOffered},
+	}}, now)
+	if pkix.Status != "warn" || pkix.Hosts[0].Live != report.DANELivePKIXOnly {
+		t.Fatalf("pkix status=%s hosts=%+v", pkix.Status, pkix.Hosts)
 	}
 }
 

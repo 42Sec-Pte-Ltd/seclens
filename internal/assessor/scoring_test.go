@@ -531,6 +531,19 @@ func TestScoreMTASTS(t *testing.T) {
 			earned: 10,
 		},
 		{
+			name: "enforce MX TLS fail is zero",
+			mtasts: &report.MTASTSResult{
+				DNSAdvertised:  true,
+				PolicyFetched:  true,
+				Status:         "fail",
+				Mode:           "enforce",
+				MXCoverageOK:   true,
+				DNSIDValid:     true,
+				PolicySyntaxOK: true,
+			},
+			earned: 0,
+		},
+		{
 			name: "full pass",
 			mtasts: &report.MTASTSResult{
 				DNSAdvertised:  true,
@@ -661,6 +674,37 @@ func TestScoreBinaryChecks(t *testing.T) {
 	})
 	if daneNoDNSSEC != 5 {
 		t.Errorf("DANE full TLSA without DNSSEC: got %d, want 5", daneNoDNSSEC)
+	}
+	daneBreak, _ := scoreDANE(&report.DANEResult{
+		AdvertisedFor:   []string{"mx.example.com"},
+		MXCovered:       true,
+		SyntaxOK:        true,
+		DNSSECValidated: true,
+		Hosts:           []report.DANEHost{{Host: "mx.example.com", Live: report.DANELiveMismatch}},
+	})
+	if daneBreak != 0 {
+		t.Errorf("DANE live mismatch: got %d, want 0", daneBreak)
+	}
+	daneInfo, _ := scoreDANE(&report.DANEResult{
+		AdvertisedFor:   []string{"mx.example.com"},
+		MXCovered:       true,
+		SyntaxOK:        true,
+		DNSSECValidated: true,
+		Hosts:           []report.DANEHost{{Host: "mx.example.com", Live: report.DANELiveMatch}},
+	})
+	if daneInfo != 10 {
+		t.Errorf("DANE match with banner noise: got %d, want 10", daneInfo)
+	}
+	mtaWarn, _ := scoreMTASTS(&report.MTASTSResult{
+		DNSAdvertised: true, PolicyFetched: true, Status: "pass",
+		MXTLS: &report.MXTLSResult{Verified: true, Hosts: []report.MXTLSHost{{
+			Host: "mx.example.com", Reachable: true, ExpiringSoon: true,
+			LegacyTLS: report.MXTLSLegacyAccepted, CipherWeak: true,
+			BannerMatch: report.MXTLSNameMismatch, PTRMatch: report.MXTLSNameMismatch,
+		}}},
+	})
+	if mtaWarn != 15 {
+		t.Errorf("MTA-STS warnings and identity mismatch: got %d, want 15", mtaWarn)
 	}
 
 	dnssecPartial, dnssecMax := scoreDNSSEC(&report.DNSSECResult{DSPresent: true, SyntaxOK: true, TLDSupported: true})

@@ -406,6 +406,8 @@ type MTASTSResult struct {
 	PolicyID       string // id= from _mta-sts DNS TXT (RFC 8461 §3.1)
 	DNSIDValid     bool   // id= matches RFC 8461 ABNF (1*32 ALPHA/DIGIT)
 	PolicySyntaxOK bool   // version/mode/max_age/mx per RFC 8461 §3.2
+	// MXTLS is nil when the assessor did not open port 25.
+	MXTLS *MXTLSResult `json:"MXTLS,omitempty"`
 	// PolicyFetch is "fetched", "failed", or "not fetched".
 	// Empty when MTA-STS is not advertised, so there is nothing to fetch.
 	PolicyFetch       string `json:"policyFetch,omitempty"`
@@ -419,6 +421,82 @@ type MTASTSResult struct {
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (MTA-STS=15)
+}
+
+// MX TLS validation classes recorded on MXTLSHost.Error.
+const (
+	MXTLSErrHostnameMismatch = "hostname_mismatch"
+	MXTLSErrUntrustedChain   = "untrusted_chain"
+	MXTLSErrExpired          = "expired"
+	MXTLSErrTLSTooOld        = "tls_too_old"
+	MXTLSErrNoSTARTTLS       = "no_starttls"
+	MXTLSErrUnreachable      = "unreachable"
+)
+
+// Additive MX TLS observations. Empty means the probe did not record the fact.
+const (
+	MXTLSSTARTTLSOffered = "offered"
+	MXTLSSTARTTLSPlain   = "plaintext"
+	MXTLSChainTrusted    = "trusted"
+	MXTLSChainUntrusted  = "untrusted"
+	MXTLSSelfSignedYes   = "yes"
+	MXTLSSelfSignedNo    = "no"
+	MXTLSLegacyAccepted  = "accepted"
+	MXTLSLegacyRejected  = "rejected"
+	MXTLSNameMatch       = "match"
+	MXTLSNameMismatch    = "mismatch"
+	DANELiveMatch        = "match"
+	DANELiveMismatch     = "mismatch"
+	DANELiveNotVerified  = "not_verified"
+	DANELivePlaintext    = "plaintext"
+	DANELivePKIXOnly     = "pkix_only"
+)
+
+// MXTLSResult is the STARTTLS probe for the MX hosts the policy allows.
+type MXTLSResult struct {
+	Verified bool        `json:"Verified"`
+	Note     string      `json:"Note,omitempty"`
+	Hosts    []MXTLSHost `json:"Hosts"`
+}
+
+// MXTLSHost is one MX hostname probed on port 25.
+// Added fields use omitempty so a phase-1 host object marshals unchanged.
+type MXTLSHost struct {
+	Host       string   `json:"Host"`
+	Reachable  bool     `json:"Reachable"`
+	TLSVersion string   `json:"TLSVersion,omitempty"`
+	Names      []string `json:"Names,omitempty"`
+	NotAfter   string   `json:"NotAfter,omitempty"`
+	Error      string   `json:"Error,omitempty"`
+
+	STARTTLS        string   `json:"STARTTLS,omitempty"`
+	DaysUntilExpiry *int     `json:"DaysUntilExpiry,omitempty"`
+	ExpiringSoon    bool     `json:"ExpiringSoon,omitempty"`
+	Chain           string   `json:"Chain,omitempty"`
+	SelfSigned      string   `json:"SelfSigned,omitempty"`
+	Cipher          string   `json:"Cipher,omitempty"`
+	CipherWeak      bool     `json:"CipherWeak,omitempty"`
+	LegacyTLS       string   `json:"LegacyTLS,omitempty"`
+	BannerHost      string   `json:"BannerHost,omitempty"`
+	BannerMatch     string   `json:"BannerMatch,omitempty"`
+	EHLOHost        string   `json:"EHLOHost,omitempty"`
+	EHLOMatch       string   `json:"EHLOMatch,omitempty"`
+	PTRNames        []string `json:"PTRNames,omitempty"`
+	PTRMatch        string   `json:"PTRMatch,omitempty"`
+}
+
+// DANEHost is the live STARTTLS observation for one MX that publishes TLSA.
+type DANEHost struct {
+	Host            string `json:"Host"`
+	Live            string `json:"Live,omitempty"`
+	STARTTLS        string `json:"STARTTLS,omitempty"`
+	TLSVersion      string `json:"TLSVersion,omitempty"`
+	Cipher          string `json:"Cipher,omitempty"`
+	CipherWeak      bool   `json:"CipherWeak,omitempty"`
+	Chain           string `json:"Chain,omitempty"`
+	SelfSigned      string `json:"SelfSigned,omitempty"`
+	ExpiringSoon    bool   `json:"ExpiringSoon,omitempty"`
+	DaysUntilExpiry *int   `json:"DaysUntilExpiry,omitempty"`
 }
 
 // NullMXResult captures null MX posture for the null_mx profile.
@@ -487,14 +565,31 @@ type DANEResult struct {
 	MXCovered       bool                    // all MX hosts have valid TLSA
 	SyntaxOK        bool                    // every published TLSA record parses cleanly
 	DNSSECValidated bool                    // post-enrich: DS+DNSKEY+resolver AD observed (not a live cert match)
-	Issues          []string
-	Status          string
-	Message         string
-	MessageRef      *CopyRef  `json:"messageRef,omitempty"`
-	IssueRefs       []CopyRef `json:"issueRefs,omitempty"`
+	// Hosts is the live port-25 observation. Nil when the assessor did not evaluate TLSA against a certificate.
+	Hosts      []DANEHost `json:"Hosts,omitempty"`
+	Issues     []string
+	Status     string
+	Message    string
+	MessageRef *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs  []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DANE=10)
+}
+
+// LiveBreaksDelivery is true when DNSSEC-validated TLSA was published and a
+// reached MX either presented no matching DANE-EE or DANE-TA certificate or
+// offered no STARTTLS. PKIX usages and unreachable hosts do not count.
+func (d *DANEResult) LiveBreaksDelivery() bool {
+	if d == nil || !d.DNSSECValidated {
+		return false
+	}
+	for _, h := range d.Hosts {
+		if h.Live == DANELiveMismatch || h.Live == DANELivePlaintext {
+			return true
+		}
+	}
+	return false
 }
 
 // TLSRPTResult ...

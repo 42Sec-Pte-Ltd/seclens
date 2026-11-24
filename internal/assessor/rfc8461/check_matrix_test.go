@@ -62,6 +62,35 @@ func modePolicy(mode string) string {
 	return fmt.Sprintf("version: STSv1\nmode: %s\nmx: *.example.com\nmax_age: 86400\n", mode)
 }
 
+type scriptedProbe struct {
+	byHost map[string]report.MXTLSHost
+	calls  *[]string
+}
+
+func (s scriptedProbe) ProbeMX(_ context.Context, host string) report.MXTLSHost {
+	if s.calls != nil {
+		*s.calls = append(*s.calls, host)
+	}
+	if s.byHost != nil {
+		if h, ok := s.byHost[host]; ok {
+			if h.Host == "" {
+				h.Host = host
+			}
+			return h
+		}
+	}
+	return report.MXTLSHost{Host: host, Reachable: true, TLSVersion: "TLS1.3", Names: []string{host}}
+}
+
+func mismatchProbe(host string, names []string) MXProbe {
+	return scriptedProbe{byHost: map[string]report.MXTLSHost{
+		host: {
+			Host: host, Reachable: true, TLSVersion: "TLS1.3", Names: names,
+			NotAfter: "2027-01-01T00:00:00Z", Error: report.MXTLSErrHostnameMismatch,
+		},
+	}}
+}
+
 func matrixDeps(txt []string, fetcher PolicyFetcher, gate Gate) Deps {
 	return Deps{
 		DNS: matrixDNS{MockTXT: testutil.MockTXT{
@@ -70,6 +99,7 @@ func matrixDeps(txt []string, fetcher PolicyFetcher, gate Gate) Deps {
 		Gate:          gate,
 		IPGuard:       publicIPGuard{},
 		PolicyFetcher: fetcher,
+		MXProbe:       scriptedProbe{},
 	}
 }
 
@@ -120,6 +150,7 @@ func TestCheckMatrix(t *testing.T) {
 		policyBody string
 		fetchErr   error
 		gate       Gate
+		probe      MXProbe
 		wantStatus string
 		wantIssues []string
 		check      func(t *testing.T, res report.MTASTSResult)
@@ -142,6 +173,65 @@ func TestCheckMatrix(t *testing.T) {
 			mxHosts:    mxCovered,
 			policyBody: enforcePolicy("*.example.com"),
 			wantStatus: "pass",
+			check: func(t *testing.T, res report.MTASTSResult) {
+				t.Helper()
+				if res.MXTLS == nil || !res.MXTLS.Verified {
+					t.Fatalf("MXTLS=%+v", res.MXTLS)
+				}
+			},
+		},
+		{
+			name:       "enforce+hostname mismatch fail",
+			txt:        []string{"v=STSv1; id=20160831085700Z;"},
+			mxHosts:    []string{"mail.kbarthel.de"},
+			policyBody: enforcePolicy("mail.kbarthel.de"),
+			probe:      mismatchProbe("mail.kbarthel.de", []string{"*.1blu.de", "1blu.de"}),
+			wantStatus: "fail",
+			wantIssues: []string{"Install a certificate that covers the MX hostname"},
+			check: func(t *testing.T, res report.MTASTSResult) {
+				t.Helper()
+				if !strings.Contains(res.Message, "*.1blu.de, 1blu.de") || !strings.Contains(res.Message, "Gmail") {
+					t.Fatalf("message=%q", res.Message)
+				}
+				if res.MXTLS == nil || res.MXTLS.Verified || res.MXTLS.Hosts[0].Error != report.MXTLSErrHostnameMismatch {
+					t.Fatalf("MXTLS=%+v", res.MXTLS)
+				}
+			},
+		},
+		{
+			name:       "testing+hostname mismatch warn",
+			txt:        []string{"v=STSv1; id=20160831085700Z;"},
+			mxHosts:    []string{"mx1.example.com"},
+			policyBody: modePolicy("testing"),
+			probe:      mismatchProbe("mx1.example.com", []string{"*.other.example"}),
+			wantStatus: "warn",
+			wantIssues: []string{"mode=testing", "Install a certificate"},
+			check: func(t *testing.T, res report.MTASTSResult) {
+				t.Helper()
+				if !strings.Contains(res.Message, "Enforce would refuse delivery") {
+					t.Fatalf("message=%q", res.Message)
+				}
+			},
+		},
+		{
+			name:       "enforce+unreachable keeps pass and notes",
+			txt:        []string{"v=STSv1; id=20160831085700Z;"},
+			mxHosts:    []string{"mx1.example.com"},
+			policyBody: enforcePolicy("*.example.com"),
+			probe: scriptedProbe{byHost: map[string]report.MXTLSHost{
+				"mx1.example.com": {Host: "mx1.example.com", Error: report.MXTLSErrUnreachable},
+			}},
+			wantStatus: "pass",
+			wantIssues: []string{"MX TLS not verified (port 25 unreachable from scanner)"},
+			check: func(t *testing.T, res report.MTASTSResult) {
+				t.Helper()
+				if res.Message != "MTA-STS fully configured (RFC 8461: enforce + MX covered + valid DNS id=)" {
+					t.Fatalf("message=%q", res.Message)
+				}
+				if res.MXTLS == nil || res.MXTLS.Verified || res.MXTLS.Note == "" {
+					t.Fatalf("MXTLS=%+v", res.MXTLS)
+				}
+			},
 		},
 		{
 			name:       "enforce+MX gap warn",
@@ -162,9 +252,16 @@ func TestCheckMatrix(t *testing.T) {
 		{
 			name:       "mode=none",
 			txt:        []string{"v=STSv1; id=20160831085700Z;"},
+			mxHosts:    mxCovered,
 			policyBody: modePolicy("none"),
 			wantStatus: "warn",
 			wantIssues: []string{"mode=none"},
+			check: func(t *testing.T, res report.MTASTSResult) {
+				t.Helper()
+				if res.MXTLS != nil {
+					t.Fatalf("mode=none must not probe, MXTLS=%+v", res.MXTLS)
+				}
+			},
 		},
 		{
 			name:       "fetch error warn",
@@ -187,6 +284,32 @@ func TestCheckMatrix(t *testing.T) {
 				}
 				if res.PolicyID != "2026-06-24T12:00:00Z" {
 					t.Fatalf("PolicyID=%q", res.PolicyID)
+				}
+			},
+		},
+		{
+			name:       "enforce expiring soon stays pass",
+			txt:        []string{"v=STSv1; id=20160831085700Z;"},
+			mxHosts:    []string{"mx1.example.com"},
+			policyBody: enforcePolicy("*.example.com"),
+			probe: scriptedProbe{byHost: map[string]report.MXTLSHost{
+				"mx1.example.com": {
+					Host: "mx1.example.com", Reachable: true, TLSVersion: "TLS1.3",
+					ExpiringSoon: true, LegacyTLS: report.MXTLSLegacyAccepted, CipherWeak: true,
+					BannerMatch: report.MXTLSNameMismatch, EHLOMatch: report.MXTLSNameMismatch,
+					PTRMatch: report.MXTLSNameMismatch,
+				},
+			}},
+			wantStatus: "pass",
+			wantIssues: []string{"expires in under 14 days", "TLS 1.0 or TLS 1.1", "weak TLS cipher"},
+			check: func(t *testing.T, res report.MTASTSResult) {
+				t.Helper()
+				if res.MXTLS == nil || !res.MXTLS.Verified {
+					t.Fatalf("MXTLS=%+v", res.MXTLS)
+				}
+				h := res.MXTLS.Hosts[0]
+				if h.BannerMatch != report.MXTLSNameMismatch || h.EHLOMatch != report.MXTLSNameMismatch || h.PTRMatch != report.MXTLSNameMismatch {
+					t.Fatalf("identity fields changed or dropped: %+v", h)
 				}
 			},
 		},
@@ -220,6 +343,9 @@ func TestCheckMatrix(t *testing.T) {
 			}
 
 			deps := matrixDeps(tt.txt, fetcher, gate)
+			if tt.probe != nil {
+				deps.MXProbe = tt.probe
+			}
 			res := Check(ctx, Request{Domain: matrixDomain, MXHosts: tt.mxHosts}, deps)
 			testutil.AssertStatus(t, res.Status, tt.wantStatus, tt.name)
 			if len(tt.wantIssues) > 0 {

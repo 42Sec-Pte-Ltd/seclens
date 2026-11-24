@@ -24,6 +24,8 @@ Bulk assessment uses bounded concurrency. Output is text, JSON, or JSONL. JSON D
 
 ## MCP Server
 
+[![SecLens.ONE MCP connector](https://glama.ai/mcp/connectors/one.seclens/seclens/badges/score.svg)](https://glama.ai/mcp/connectors/one.seclens/seclens)
+
 Anonymous Streamable HTTP at https://seclens.one/mcp.
 
 Tools are `get_result`, `assess_domain`, and `get_summary`.
