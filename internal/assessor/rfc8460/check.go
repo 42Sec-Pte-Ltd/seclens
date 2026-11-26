@@ -7,6 +7,17 @@ import (
 	"seclens/internal/report"
 )
 
+// lookupFailedIssue is the issue SPF also reports when its TXT lookup fails.
+const lookupFailedIssue = "DNS lookup failed"
+
+// lookupErrorText is the error on one line, so it fits a check row.
+func lookupErrorText(err error) string {
+	if msg := strings.Join(strings.Fields(err.Error()), " "); msg != "" {
+		return msg
+	}
+	return "lookup error"
+}
+
 // Request is the input for an RFC 8460 TLS-RPT assessment.
 type Request struct {
 	Domain string
@@ -21,7 +32,16 @@ func Check(ctx context.Context, req Request, deps Deps) report.TLSRPTResult {
 
 	res := report.TLSRPTResult{Status: "info"}
 	name := "_smtp._tls." + strings.TrimSuffix(domain, ".")
-	txts, _ := deps.DNS.LookupTXT(ctx, name)
+	txts, err := deps.DNS.LookupTXT(ctx, name)
+	if err != nil {
+		// Unknown, not "no record": same shape as a failed SPF or DMARC lookup.
+		reason := lookupErrorText(err)
+		res.Status = "fail"
+		res.Message = "TLS-RPT lookup error: " + reason
+		res.Issues = append(res.Issues, lookupFailedIssue)
+		res.LookupError = reason
+		return res
+	}
 
 	rawTXT, present, txtIssue := selectTLSRPTTXT(txts)
 	res.Raw = rawTXT

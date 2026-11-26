@@ -146,8 +146,8 @@ func TestProbeAD_DSFallback(t *testing.T) {
 			qtypeDS:  {AD: true, Status: 0, RRs: []RR{{Data: goodDS}}},
 		},
 	}}
-	ad, unavailable := ProbeAD(context.Background(), domain, dns)
-	if unavailable || !ad {
+	ad, unavailable, failure := ProbeAD(context.Background(), domain, dns)
+	if unavailable || !ad || failure != "" {
 		t.Fatal("expected AD from DS fallback when TXT is NXDOMAIN")
 	}
 }

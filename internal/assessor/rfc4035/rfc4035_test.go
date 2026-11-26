@@ -145,8 +145,8 @@ func TestProbeAD(t *testing.T) {
 			qtypeTXT: {AD: true},
 		},
 	}}
-	ad, unavailable := ProbeAD(context.Background(), "example.com", dns)
-	if unavailable || !ad {
+	ad, unavailable, failure := ProbeAD(context.Background(), "example.com", dns)
+	if unavailable || !ad || failure != "" {
 		t.Fatal("expected AD from TXT probe")
 	}
 }

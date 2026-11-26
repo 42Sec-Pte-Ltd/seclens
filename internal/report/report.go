@@ -245,6 +245,7 @@ const (
 	ADCheckObserved = "observed"
 	ADCheckAbsent   = "absent"
 	ADCheckNA       = "n/a"
+	ADCheckFailed   = "failed"
 )
 
 // Band maps a 0-100 score to the public grade label.
@@ -402,6 +403,9 @@ type DKIMResult struct {
 	// DomainKeySubtree is evidence-only: "present" | "absent" | "unknown".
 	// Classified via bare _domainkey + canary RCODEs; never awards score points alone.
 	DomainKeySubtree string
+	// LookupError is set when every selector lookup failed, so nothing was probed.
+	// SelectorsFound is then empty because the state is unknown, not because no key exists.
+	LookupError string `json:"lookupError,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DKIM=10)
@@ -433,6 +437,9 @@ type MTASTSResult struct {
 	Message           string
 	MessageRef        *CopyRef  `json:"messageRef,omitempty"`
 	IssueRefs         []CopyRef `json:"issueRefs,omitempty"`
+	// LookupError is set when the _mta-sts TXT lookup did not complete.
+	// DNSAdvertised is then false because the state is unknown, not because nothing is advertised.
+	LookupError string `json:"lookupError,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (MTA-STS=15)
@@ -545,18 +552,28 @@ type DNSSECResult struct {
 	DSRecords     []string // raw DS RDATA strings
 	AD            bool     // resolver AD bit (same as ResolverAD; legacy JSON field)
 	ResolverAD    bool     // AD bit from DoH resolver on probe lookup
-	// ADCheck is "observed", "absent", or "n/a".
+	// ADCheck is "observed", "absent", "n/a", or "failed".
 	// "n/a" means the resolver does not validate, so a missing AD bit is not a failure.
-	ADCheck  string `json:"adCheck,omitempty"`
-	SyntaxOK bool   // all published DS records parse cleanly
+	// "failed" means the probe got no answer to read the bit from: the AD state is
+	// unknown and does not count as validated. ADProbeError then holds the RCODE name
+	// (for example "SERVFAIL") or the transport error text.
+	ADCheck      string `json:"adCheck,omitempty"`
+	ADProbeError string `json:"adProbeError,omitempty"`
+	SyntaxOK     bool   // all published DS records parse cleanly
 	// InsecureOnly is true when DS is present and every syntax-ok DS is ECC-GOST or GOST R 34.11-94.
 	InsecureOnly bool
 	TLDSupported bool // false when parent TLD does not publish DS/DNSKEY
-	Issues       []string
-	Status       string
-	Message      string
-	MessageRef   *CopyRef  `json:"messageRef,omitempty"`
-	IssueRefs    []CopyRef `json:"issueRefs,omitempty"`
+	// DSLookupError and DNSKEYLookupError are set when that query did not complete.
+	// The value is the RCODE name (for example "SERVFAIL") or the transport error text.
+	// DSPresent or DNSKEYPresent is then false because the state is unknown,
+	// not because the record is absent. Empty after NOERROR or NXDOMAIN.
+	DSLookupError     string `json:"dsLookupError,omitempty"`
+	DNSKEYLookupError string `json:"dnskeyLookupError,omitempty"`
+	Issues            []string
+	Status            string
+	Message           string
+	MessageRef        *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs         []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DNSSEC=10 mail / 15 null_mx)
@@ -572,6 +589,26 @@ func (d *DNSSECResult) FullyValidated() bool {
 		return true
 	}
 	return d.ResolverAD || d.AD
+}
+
+// ValidationUnknown reports that the chain is not validated because a DS or
+// DNSKEY lookup or the AD probe failed, so the state is unknown rather than
+// incomplete. A failure that could not have changed the outcome does not count:
+// with DS cleanly absent or DNSKEY cleanly missing the chain is incomplete anyway.
+func (d *DNSSECResult) ValidationUnknown() bool {
+	if d == nil || d.FullyValidated() {
+		return false
+	}
+	if d.DSLookupError != "" {
+		return true
+	}
+	if !d.DSPresent {
+		return false
+	}
+	if d.DNSKEYLookupError != "" {
+		return true
+	}
+	return d.DNSKEYPresent && d.ADCheck == ADCheckFailed
 }
 
 // TLSARecord holds parsed TLSA RDATA per RFC 6698 §2.1.
@@ -598,6 +635,11 @@ type DANEResult struct {
 	Message    string
 	MessageRef *CopyRef  `json:"messageRef,omitempty"`
 	IssueRefs  []CopyRef `json:"issueRefs,omitempty"`
+	// LookupFailedFor lists the MX hosts whose TLSA lookup did not complete, and
+	// LookupError is the reason for the first of them. Such a host is neither
+	// advertised nor known to publish no TLSA.
+	LookupFailedFor []string `json:"lookupFailedFor,omitempty"`
+	LookupError     string   `json:"lookupError,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DANE=10)
@@ -632,6 +674,9 @@ type TLSRPTResult struct {
 	Message           string
 	MessageRef        *CopyRef  `json:"messageRef,omitempty"`
 	IssueRefs         []CopyRef `json:"issueRefs,omitempty"`
+	// LookupError is set when the _smtp._tls TXT lookup did not complete.
+	// Present is then false because the state is unknown, not because no record exists.
+	LookupError string `json:"lookupError,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (TLS-RPT=10)

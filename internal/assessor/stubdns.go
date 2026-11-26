@@ -70,8 +70,11 @@ func systemResolverAddr() (string, error) {
 }
 
 func (s *stubClient) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	txts, _, err := s.LookupTXTMeta(ctx, name)
-	return txts, err
+	txts, rcode, err := s.LookupTXTMeta(ctx, name)
+	if err != nil {
+		return txts, err
+	}
+	return txtFromRcode(txts, rcode)
 }
 
 func (s *stubClient) LookupTXTMeta(ctx context.Context, name string) ([]string, int, error) {

@@ -19,6 +19,7 @@ var dnssecDetailCopy = collectorCopy{
 		"skipped (no resolver)":                        "dnssecdetail.message.no-resolver",
 		"Zone is not DNSSEC-signed":                    "dnssecdetail.message.unsigned",
 		"DNSKEY lookup failed":                         "dnssecdetail.message.lookup-failed",
+		"DS lookup failed":                             "dnssecdetail.message.ds-lookup-failed",
 		"DS published but no DNSKEY obtained":          "dnssecdetail.message.no-keys",
 		"DNSSEC keys and denial parameters look sound": "dnssecdetail.message.sound",
 		"DNSSEC inventory has items to review":         "dnssecdetail.message.review",

@@ -431,10 +431,25 @@ func concatTXTSegments(data string) string {
 // LookupTXT returns all TXT record strings for the name (type 16).
 // Multi-string TXT records (common for long DKIM/SPF keys) are concatenated
 // into a single contiguous value with no extra characters (RFC compliant).
-// Returns empty slice (no error) when the name exists but has no TXT records.
+// Returns empty slice (no error) when the name exists but has no TXT records, or on NXDOMAIN.
+// Transport errors and any other RCODE are errors, as in LookupMX, so callers
+// do not treat resolver failure as "no record".
 func (c *DoHClient) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	txts, _, err := c.lookupTXTFollow(ctx, strings.TrimSuffix(name, "."), 0)
-	return txts, err
+	txts, rcode, err := c.lookupTXTFollow(ctx, strings.TrimSuffix(name, "."), 0)
+	if err != nil {
+		return txts, err
+	}
+	return txtFromRcode(txts, rcode)
+}
+
+// txtFromRcode maps a completed TXT lookup to the LookupTXT result.
+// NOERROR and NXDOMAIN are answers. Any other RCODE without TXT data
+// (SERVFAIL, REFUSED, …) is an error, as in mxFromDoH.
+func txtFromRcode(txts []string, rcode int) ([]string, error) {
+	if len(txts) == 0 && rcode != 0 && rcode != 3 {
+		return nil, fmt.Errorf("txt doh rcode %d", rcode)
+	}
+	return txts, nil
 }
 
 // LookupTXTMeta returns TXT RDATA and the DNS RCODE from the DoH response.

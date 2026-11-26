@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"seclens/internal/assessor/rfc4035"
 	"seclens/internal/assessor/rfc7505"
 	"seclens/internal/assessor/rfc7672"
 	"seclens/internal/assessor/rfc8460"
@@ -209,6 +210,8 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 			go func() { defer cwg.Done(); res.dnssec = CheckDNSSEC(ctx, domain) }()
 		}
 		cwg.Wait()
+		// A failed DS or DNSKEY lookup is an assessment error, not a finding about the domain.
+		res.errs = append(res.errs, rfc4035.LookupErrors(&res.dnssec)...)
 
 		ch <- res
 	}()

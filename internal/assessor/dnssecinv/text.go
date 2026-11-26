@@ -7,6 +7,7 @@ const (
 	msgNoResolver     = "skipped (no resolver)"
 	msgUnsigned       = "Zone is not DNSSEC-signed"
 	msgLookupFailed   = "DNSKEY lookup failed"
+	msgDSLookupFailed = "DS lookup failed"
 	msgNoKeys         = "DS published but no DNSKEY obtained"
 	msgSound          = "DNSSEC keys and denial parameters look sound"
 	msgWarn           = "DNSSEC inventory has items to review"

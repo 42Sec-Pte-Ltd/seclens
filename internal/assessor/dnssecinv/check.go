@@ -66,6 +66,7 @@ func fetch(ctx context.Context, dns dnsrr.Lookup, name string, qtype uint16) out
 // result is supplied, two (DNSKEY and DS) when it is not. Only a zone that
 // publishes a DNSKEY or a DS goes on to NSEC3PARAM, CDS and CDNSKEY: four
 // queries for a signed and chained zone, five when DS has to be asked here.
+// DS is asked here when no scored result is supplied or its DS lookup failed.
 func Check(ctx context.Context, req Request, deps Deps) report.DNSSECDetailResult {
 	domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.Domain), "."))
 	if deps.Gate == nil || !deps.Gate.ValidShape(domain) || !deps.Gate.Allowed(domain) {
@@ -91,13 +92,13 @@ func Check(ctx context.Context, req Request, deps Deps) report.DNSSECDetailResul
 	}
 	wg.Wait()
 
-	// The parent DS RRset: from the scored result when it has one. The scored
-	// check does not tell an absent DS from a failed DS lookup, so when it
-	// reports none for a zone that publishes keys, ask once before saying the
-	// zone is not chained. A parent that cannot hold a DS needs no question.
+	// The parent DS RRset comes from the scored result. Its DSLookupError tells
+	// an absent DS from a failed DS lookup: a clean absence is taken as it is,
+	// and only after a failed lookup is DS asked once more here. A parent that
+	// cannot hold a DS was never asked and needs no question.
 	scoredDS := req.DNSSEC != nil && (req.DNSSEC.DSPresent || len(req.DNSSEC.DSRecords) > 0)
 	requeried := false
-	if req.DNSSEC != nil && !scoredDS && req.DNSSEC.TLDSupported && dnskeyOut.ok && len(dnskeyOut.rrs) > 0 {
+	if req.DNSSEC != nil && !scoredDS && req.DNSSEC.DSLookupError != "" {
 		dsOut = fetch(ctx, deps.DNS, domain, dnsrr.TypeDS)
 		requeried = true
 	}
@@ -107,7 +108,7 @@ func Check(ctx context.Context, req Request, deps Deps) report.DNSSECDetailResul
 	case scoredDS:
 		dsKnown, dsRecords = true, req.DNSSEC.DSRecords
 	case req.DNSSEC != nil && !requeried:
-		// No keys to chain, or no DS possible: the scored view is enough.
+		// The scored check saw a clean absence, or no DS is possible.
 		dsKnown = true
 	case dsOut.ok:
 		dsKnown = true
@@ -120,6 +121,9 @@ func Check(ctx context.Context, req Request, deps Deps) report.DNSSECDetailResul
 	switch {
 	case dnskeyOut.ok && len(dnskeyOut.rrs) == 0 && dsKnown && !dsPresent:
 		return report.DNSSECDetailResult{Status: "info", Message: msgUnsigned}
+	case dnskeyOut.ok && len(dnskeyOut.rrs) == 0 && !dsKnown:
+		// No keys, and the DS lookup failed: nothing says whether the zone is signed.
+		return report.DNSSECDetailResult{Status: "info", Message: msgDSLookupFailed}
 	case !dnskeyOut.ok && !dsPresent:
 		return report.DNSSECDetailResult{Status: "info", Message: msgLookupFailed}
 	}

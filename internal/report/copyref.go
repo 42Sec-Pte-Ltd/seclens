@@ -97,6 +97,23 @@ var findingPatterns = []findingPattern{
 	{regexp.MustCompile(`^TLSA certificate usage 0 or 1 is not used for SMTP \(RFC 7672\)\. Publish usage 3 \(DANE-EE\) or 2 \(DANE-TA\)\.$`), "dane.issue.pkix-usage-unused", func([]string) map[string]any {
 		return map[string]any{"pkixTA": 0, "pkixEE": 1, "daneEE": 3, "daneTA": 2}
 	}},
+	{regexp.MustCompile(`^DNSSEC (DS|DNSKEY) lookup failed: (.+)$`), "report.error.dnssec-lookup-failed", func(m []string) map[string]any {
+		return map[string]any{"rrtype": m[1], "reason": m[2]}
+	}},
+	{regexp.MustCompile(`^DNSSEC AD probe failed: (.+)$`), "report.error.dnssec-ad-probe-failed", func(m []string) map[string]any {
+		return map[string]any{"reason": m[1]}
+	}},
+	{regexp.MustCompile(`^SPF lookup error: (.+)$`), "spf.message.lookup-error", lookupErrorParams},
+	{regexp.MustCompile(`^DMARC lookup error: (.+)$`), "dmarc.message.lookup-error", lookupErrorParams},
+	{regexp.MustCompile(`^TLS-RPT lookup error: (.+)$`), "tlsrpt.message.lookup-error", lookupErrorParams},
+	{regexp.MustCompile(`^MTA-STS lookup error: (.+)$`), "mtasts.message.lookup-error", lookupErrorParams},
+	{regexp.MustCompile(`^DANE lookup error: (.+)$`), "dane.message.lookup-error", lookupErrorParams},
+	{regexp.MustCompile(`^DKIM lookup error: (.+)$`), "dkim.message.lookup-error", lookupErrorParams},
+}
+
+// lookupErrorParams carries the resolver error of a "<check> lookup error: <reason>" message.
+func lookupErrorParams(m []string) map[string]any {
+	return map[string]any{"reason": m[1]}
 }
 
 func atoi(s string) int {

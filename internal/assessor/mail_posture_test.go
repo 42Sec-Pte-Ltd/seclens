@@ -40,6 +40,26 @@ func TestApplyMailDomainStatus(t *testing.T) {
 			wantSPF: "fail", wantDMARC: "fail", wantMTA: "warn", wantDNSSEC: "warn",
 		},
 		{
+			// A failed DS lookup is fail from the check. It is not the "no DS" info that mail raises to warn.
+			name: "mail dnssec lookup failure stays fail", profile: ProfileMail,
+			spf: "pass", spfPresent: true, dmarc: "pass", dmarcPres: true, mtasts: "pass", advertised: true,
+			dnssec: "fail", tld: true,
+			wantSPF: "pass", wantDMARC: "pass", wantMTA: "pass", wantDNSSEC: "fail",
+		},
+		{
+			// A failed _mta-sts lookup is fail from the check. It is not the "not advertised" info that mail raises to warn.
+			name: "mail mta-sts lookup failure stays fail", profile: ProfileMail,
+			spf: "pass", spfPresent: true, dmarc: "pass", dmarcPres: true, mtasts: "fail",
+			dnssec: "pass", ds: true, tld: true,
+			wantSPF: "pass", wantDMARC: "pass", wantMTA: "fail", wantDNSSEC: "pass",
+		},
+		{
+			name: "no mx dnssec lookup failure stays fail", profile: ProfileNoMX,
+			spf: "pass", spfPresent: true, dmarc: "pass", dmarcPres: true,
+			dnssec: "fail", tld: true,
+			wantSPF: "pass", wantDMARC: "pass", wantDNSSEC: "fail",
+		},
+		{
 			name: "mail tld without dnssec stays info", profile: ProfileMail,
 			spf: "pass", spfPresent: true, dmarc: "pass", dmarcPres: true, mtasts: "pass", advertised: true,
 			dnssec: "info", tld: false,

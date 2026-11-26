@@ -2,7 +2,7 @@ package rfc7672
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"strings"
 )
 
@@ -23,13 +23,16 @@ func TLSAOwnerName(host string) string {
 }
 
 // fetchTLSA looks up TLSA records at owner, optionally following CNAME chains (max depth 5).
+// errTLSACNAMEDepth is a property of the published CNAME chain, not a failed lookup.
+var errTLSACNAMEDepth = errors.New("tlsa cname depth exceeded")
+
 func fetchTLSA(ctx context.Context, dns DNS, owner string) (QueryResult, error) {
 	return lookupTLSAFollow(ctx, dns, owner, 0)
 }
 
 func lookupTLSAFollow(ctx context.Context, dns DNS, name string, depth int) (QueryResult, error) {
 	if depth > maxTLSACNAMEDepth {
-		return QueryResult{}, fmt.Errorf("tlsa cname depth exceeded")
+		return QueryResult{}, errTLSACNAMEDepth
 	}
 	name = strings.TrimSuffix(name, ".")
 	qr, err := dns.LookupRRWithMeta(ctx, name, qtypeTLSA)

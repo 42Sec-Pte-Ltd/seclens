@@ -19,6 +19,17 @@ type Request struct {
 // independent of how many selectors are probed in total (amplification guard).
 const maxConcurrentSelectorLookups = 20
 
+// lookupFailedIssue is the issue SPF also reports when its TXT lookup fails.
+const lookupFailedIssue = "DNS lookup failed"
+
+// lookupErrorText is the error on one line, so it fits a check row.
+func lookupErrorText(err error) string {
+	if msg := strings.Join(strings.Fields(err.Error()), " "); msg != "" {
+		return msg
+	}
+	return "lookup error"
+}
+
 // Check discovers DKIM selectors and parses key records per RFC 6376.
 func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
 	domain := strings.ToLower(strings.TrimSpace(req.Domain))
@@ -59,15 +70,20 @@ func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, maxConcurrentSelectorLookups)
+	// lookupErrs[i] is why the lookup for uniqueSelectors[i] failed, or empty.
+	lookupErrs := make([]string, len(uniqueSelectors))
 
-	for _, sel := range uniqueSelectors {
+	for i, sel := range uniqueSelectors {
 		wg.Add(1)
-		go func(selector string) {
+		go func(idx int, selector string) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			name := selector + "._domainkey." + strings.TrimSuffix(domain, ".")
 			txts, err := deps.DNS.LookupTXT(ctx, name)
+			if err != nil {
+				lookupErrs[idx] = lookupErrorText(err)
+			}
 			if err == nil && len(txts) > 0 {
 				for _, t := range txts {
 					if IsDKIMTXTRecord(t) {
@@ -97,9 +113,20 @@ func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
 					}
 				}
 			}
-		}(sel)
+		}(i, sel)
 	}
 	wg.Wait()
+
+	failedLookups, lookupError := 0, ""
+	for _, e := range lookupErrs {
+		if e == "" {
+			continue
+		}
+		failedLookups++
+		if lookupError == "" {
+			lookupError = e
+		}
+	}
 
 	if wildcardDetected {
 		res.SelectorsFound = []string{}
@@ -142,6 +169,14 @@ func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
 			res.Status = "pass"
 			res.Message = fmt.Sprintf("%d DKIM selector(s) found with v=DKIM1", len(res.SelectorsFound))
 		}
+	} else if failedLookups > 0 && failedLookups == len(uniqueSelectors) && res.DomainKeySubtree != SubtreeAbsent {
+		// Every selector lookup failed, so nothing was probed: same shape as a
+		// failed SPF or DMARC lookup. An absent _domainkey subtree stays absent,
+		// because both of its probes completed.
+		res.Status = "fail"
+		res.Message = "DKIM lookup error: " + lookupError
+		res.Issues = append(res.Issues, lookupFailedIssue)
+		res.LookupError = lookupError
 	} else {
 		switch res.DomainKeySubtree {
 		case SubtreeAbsent:

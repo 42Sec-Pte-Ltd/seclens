@@ -195,6 +195,19 @@ var scoringStatusMatrix = []struct {
 		},
 	},
 	{
+		// Unknown is not "not advertised", but it earns nothing either, like a failed SPF or DMARC lookup.
+		protocol:   "MTA-STS",
+		name:       "fail DNS lookup failed earns nothing",
+		status:     "fail",
+		wantEarned: 0,
+		wantMax:    MaxPointsMTASTS,
+		build: func() *report.Report {
+			return &report.Report{MTASTS: &report.MTASTSResult{
+				Status: "fail", DNSAdvertised: false, LookupError: "txt doh rcode 2",
+			}}
+		},
+	},
+	{
 		protocol:   "MTA-STS",
 		name:       "warn DNS only tier",
 		status:     "warn",
@@ -267,6 +280,19 @@ var scoringStatusMatrix = []struct {
 		},
 	},
 	{
+		// Unknown is not "no record", but it earns nothing either, like a failed SPF or DMARC lookup.
+		protocol:   "TLS-RPT",
+		name:       "fail DNS lookup failed earns nothing",
+		status:     "fail",
+		wantEarned: 0,
+		wantMax:    MaxPointsTLSRPT,
+		build: func() *report.Report {
+			return &report.Report{TLSRPT: &report.TLSRPTResult{
+				Status: "fail", Present: false, LookupError: "txt doh rcode 2",
+			}}
+		},
+	},
+	{
 		protocol:   "TLS-RPT",
 		name:       "warn TXT only",
 		status:     "warn",
@@ -310,6 +336,44 @@ var scoringStatusMatrix = []struct {
 		wantMax:    MaxPointsDANE,
 		build: func() *report.Report {
 			return &report.Report{DANE: &report.DANEResult{Status: "info", AdvertisedFor: []string{}}}
+		},
+	},
+	{
+		// Unknown is not "no TLSA", but it earns nothing either, like a failed SPF or DMARC lookup.
+		protocol:   "DANE",
+		name:       "fail TLSA lookup failed earns nothing",
+		status:     "fail",
+		wantEarned: 0,
+		wantMax:    MaxPointsDANE,
+		build: func() *report.Report {
+			return &report.Report{DANE: &report.DANEResult{
+				Status: "fail", LookupFailedFor: []string{"mx.example.com"}, LookupError: "tlsa doh rcode 2",
+			}}
+		},
+	},
+	{
+		// One host advertises TLSA, the other is unknown: the TLSA-published tier, as with partial coverage.
+		protocol:   "DANE",
+		name:       "warn TLSA lookup failed for some hosts half tier",
+		status:     "warn",
+		wantEarned: 5,
+		wantMax:    MaxPointsDANE,
+		build: func() *report.Report {
+			return &report.Report{DANE: &report.DANEResult{
+				Status: "warn", AdvertisedFor: []string{"mx1.example.com"}, SyntaxOK: true,
+				LookupFailedFor: []string{"mx2.example.com"}, LookupError: "tlsa doh rcode 2",
+			}}
+		},
+	},
+	{
+		// Every selector lookup failed, so nothing was probed and nothing is earned.
+		protocol:   "DKIM",
+		name:       "fail selector lookups failed earns nothing",
+		status:     "fail",
+		wantEarned: 0,
+		wantMax:    MaxPointsDKIM,
+		build: func() *report.Report {
+			return &report.Report{DKIM: &report.DKIMResult{Status: "fail", LookupError: "txt doh rcode 2"}}
 		},
 	},
 	{
@@ -395,6 +459,45 @@ var scoringStatusMatrix = []struct {
 		build: func() *report.Report {
 			return &report.Report{DNSSEC: &report.DNSSECResult{
 				Status: "warn", DSPresent: true, DNSKEYPresent: false, ResolverAD: true, SyntaxOK: true, TLDSupported: true,
+			}}
+		},
+	},
+	{
+		// Unknown is not unsigned, but it earns nothing either: a failed lookup scores 0 like a failed SPF or DMARC lookup.
+		protocol:   "DNSSEC",
+		name:       "fail DS lookup failed earns nothing",
+		status:     "fail",
+		wantEarned: 0,
+		wantMax:    MaxPointsDNSSEC,
+		build: func() *report.Report {
+			return &report.Report{DNSSEC: &report.DNSSECResult{
+				Status: "fail", DSPresent: false, DSLookupError: "SERVFAIL", DNSKEYPresent: true, ResolverAD: true, TLDSupported: true,
+			}}
+		},
+	},
+	{
+		// The DS is observed, so the DS-only tier is earned. The unknown DNSKEY cannot lift it to the full tier.
+		protocol:   "DNSSEC",
+		name:       "warn DS present DNSKEY lookup failed half tier",
+		status:     "warn",
+		wantEarned: 5,
+		wantMax:    MaxPointsDNSSEC,
+		build: func() *report.Report {
+			return &report.Report{DNSSEC: &report.DNSSECResult{
+				Status: "warn", DSPresent: true, DNSKEYPresent: false, DNSKEYLookupError: "SERVFAIL", ResolverAD: true, SyntaxOK: true, TLDSupported: true,
+			}}
+		},
+	},
+	{
+		// DS and DNSKEY are observed, so the DS tier is earned. The unknown AD state cannot lift it to the full tier.
+		protocol:   "DNSSEC",
+		name:       "warn DS DNSKEY AD probe failed half tier",
+		status:     "warn",
+		wantEarned: 5,
+		wantMax:    MaxPointsDNSSEC,
+		build: func() *report.Report {
+			return &report.Report{DNSSEC: &report.DNSSECResult{
+				Status: "warn", DSPresent: true, DNSKEYPresent: true, ADCheck: report.ADCheckFailed, ADProbeError: "SERVFAIL", SyntaxOK: true, TLDSupported: true,
 			}}
 		},
 	},

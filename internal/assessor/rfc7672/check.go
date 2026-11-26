@@ -2,6 +2,8 @@ package rfc7672
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -49,10 +51,11 @@ func Check(ctx context.Context, req Request, deps Deps) report.DANEResult {
 	// original uniqueMX order afterward, keeping AdvertisedFor/Records/ParsedRecords/Issues
 	// deterministic regardless of goroutine completion order.
 	type mxTLSAResult struct {
-		advertised bool
-		records    []string
-		parsed     []report.TLSARecord
-		issues     []string
+		advertised  bool
+		lookupError string
+		records     []string
+		parsed      []report.TLSARecord
+		issues      []string
 	}
 	results := make([]mxTLSAResult, len(uniqueMX))
 
@@ -66,6 +69,11 @@ func Check(ctx context.Context, req Request, deps Deps) report.DANEResult {
 		go func(idx int, h, ownerName string) {
 			defer wg.Done()
 			qr, err := fetchTLSA(ctx, deps.DNS, ownerName)
+			if reason := tlsaLookupFailure(qr, err); reason != "" {
+				// Unknown, not "no TLSA": the host is neither advertised nor absent.
+				results[idx] = mxTLSAResult{lookupError: reason}
+				return
+			}
 			if err != nil || len(qr.RRs) == 0 {
 				return
 			}
@@ -95,6 +103,13 @@ func Check(ctx context.Context, req Request, deps Deps) report.DANEResult {
 
 	for i, host := range uniqueMX {
 		hr := results[i]
+		if hr.lookupError != "" {
+			res.LookupFailedFor = append(res.LookupFailedFor, host)
+			if res.LookupError == "" {
+				res.LookupError = hr.lookupError
+			}
+			continue
+		}
 		if !hr.advertised {
 			continue
 		}
@@ -129,8 +144,38 @@ func allTLSASyntaxOK(parsed map[string][]report.TLSARecord) bool {
 	return true
 }
 
+// lookupFailedIssue is the issue SPF also reports when its TXT lookup fails.
+const lookupFailedIssue = "DNS lookup failed"
+
+// tlsaLookupFailure names why a TLSA lookup did not complete: the transport
+// error on one line, or the RCODE when it is neither NOERROR nor NXDOMAIN.
+// Empty when the lookup completed, with or without records, and for a CNAME
+// chain that is too long: that is what the zone publishes, not a resolver failure.
+func tlsaLookupFailure(qr QueryResult, err error) string {
+	if errors.Is(err, errTLSACNAMEDepth) {
+		return ""
+	}
+	if err != nil {
+		if msg := strings.Join(strings.Fields(err.Error()), " "); msg != "" {
+			return msg
+		}
+		return "lookup error"
+	}
+	if len(qr.RRs) == 0 && qr.Status != 0 && qr.Status != 3 {
+		return fmt.Sprintf("tlsa doh rcode %d", qr.Status)
+	}
+	return ""
+}
+
 func applyStatus(res *report.DANEResult, mxCount int) {
 	if res == nil {
+		return
+	}
+	if len(res.AdvertisedFor) == 0 && len(res.LookupFailedFor) > 0 {
+		// No TLSA seen and at least one lookup failed: same shape as a failed SPF or DMARC lookup.
+		res.Status = "fail"
+		res.Message = "DANE lookup error: " + res.LookupError
+		res.Issues = append(res.Issues, lookupFailedIssue)
 		return
 	}
 	if len(res.AdvertisedFor) == 0 {
@@ -146,8 +191,17 @@ func applyStatus(res *report.DANEResult, mxCount int) {
 	}
 	res.Status = "warn"
 	if !res.MXCovered {
+		if len(res.LookupFailedFor) > 0 && len(res.AdvertisedFor)+len(res.LookupFailedFor) == mxCount {
+			// Every host without TLSA is one whose lookup failed: coverage is unknown, not partial.
+			res.Message = "DANE TLSA advertised; TLSA lookup failed for some MX hosts"
+			res.Issues = append(res.Issues, lookupFailedIssue)
+			return
+		}
 		res.Message = "DANE TLSA advertised for some but not all MX hosts"
 		res.Issues = append(res.Issues, "all MX hosts should publish valid TLSA records at _25._tcp.<mx-host> (RFC 7672 §3)")
+		if len(res.LookupFailedFor) > 0 {
+			res.Issues = append(res.Issues, lookupFailedIssue)
+		}
 		return
 	}
 	res.Message = "DANE TLSA present but one or more records have invalid syntax"

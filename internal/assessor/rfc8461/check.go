@@ -8,6 +8,17 @@ import (
 	"seclens/internal/report"
 )
 
+// lookupFailedIssue is the issue SPF also reports when its TXT lookup fails.
+const lookupFailedIssue = "DNS lookup failed"
+
+// lookupErrorText is the error on one line, so it fits a check row.
+func lookupErrorText(err error) string {
+	if msg := strings.Join(strings.Fields(err.Error()), " "); msg != "" {
+		return msg
+	}
+	return "lookup error"
+}
+
 // Request is the input for an RFC 8461 policy assessment.
 type Request struct {
 	Domain          string
@@ -24,7 +35,17 @@ func Check(ctx context.Context, req Request, deps Deps) report.MTASTSResult {
 
 	res := report.MTASTSResult{Status: "info"}
 	name := "_mta-sts." + strings.TrimSuffix(domain, ".")
-	txts, _ := deps.DNS.LookupTXT(ctx, name)
+	txts, err := deps.DNS.LookupTXT(ctx, name)
+	if err != nil {
+		// Unknown, not "not advertised": same shape as a failed SPF or DMARC lookup.
+		// The policy is not fetched, because nothing says the domain advertises one.
+		reason := lookupErrorText(err)
+		res.Status = "fail"
+		res.Message = "MTA-STS lookup error: " + reason
+		res.Issues = append(res.Issues, lookupFailedIssue)
+		res.LookupError = reason
+		return res
+	}
 
 	rawTXT, advertised, txtIssue := selectMTASTSTXT(txts)
 	if txtIssue != "" {

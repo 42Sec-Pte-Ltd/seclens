@@ -2,6 +2,7 @@ package rfc4035
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"seclens/internal/assessor/rfc4034"
@@ -27,30 +28,54 @@ func Check(ctx context.Context, req Request, deps Deps) report.DNSSECResult {
 		return res
 	}
 
-	dsQR, _ := deps.DNS.LookupRRWithMeta(ctx, domain, qtypeDS)
-	res.DSPresent = len(dsQR.RRs) > 0
+	// A lookup that did not complete (transport error, timeout, SERVFAIL, …) is
+	// recorded as a failure. Only NOERROR without records or NXDOMAIN is absence.
+	dsQR, dsErr := deps.DNS.LookupRRWithMeta(ctx, domain, qtypeDS)
+	dsFound, _, dsFailed := probeAnswer(dsQR, dsErr)
+	if dsFailed {
+		res.DSLookupError = lookupFailureReason(dsQR, dsErr)
+	}
+	res.DSPresent = dsFound
 	allDSOK := res.DSPresent
-	for _, rr := range dsQR.RRs {
-		res.DSRecords = append(res.DSRecords, rr.Data)
-		if !rfc4034.ParseDS(rr.Data).SyntaxOK {
-			allDSOK = false
+	if dsFound {
+		for _, rr := range dsQR.RRs {
+			res.DSRecords = append(res.DSRecords, rr.Data)
+			if !rfc4034.ParseDS(rr.Data).SyntaxOK {
+				allDSOK = false
+			}
 		}
 	}
 	res.SyntaxOK = allDSOK && res.DSPresent
 	res.InsecureOnly = insecureOnlyDS(res.DSPresent, res.DSRecords)
 
-	dnskeyQR, _ := deps.DNS.LookupRRWithMeta(ctx, domain, qtypeDNSKEY)
-	for _, rr := range dnskeyQR.RRs {
-		if rfc4034.DNSKEYPresent(rr.Data) {
-			res.DNSKEYPresent = true
-			break
+	dnskeyQR, dnskeyErr := deps.DNS.LookupRRWithMeta(ctx, domain, qtypeDNSKEY)
+	dnskeyFound, _, dnskeyFailed := probeAnswer(dnskeyQR, dnskeyErr)
+	if dnskeyFailed {
+		res.DNSKEYLookupError = lookupFailureReason(dnskeyQR, dnskeyErr)
+	}
+	if dnskeyFound {
+		for _, rr := range dnskeyQR.RRs {
+			if rfc4034.DNSKEYPresent(rr.Data) {
+				res.DNSKEYPresent = true
+				break
+			}
 		}
 	}
 
-	observed, unavailable := ProbeAD(ctx, domain, deps.DNS)
-	if unavailable {
+	observed, unavailable, adFailure := ProbeAD(ctx, domain, deps.DNS)
+	if adFailure != "" && (dsQR.ADUnavailable || dnskeyQR.ADUnavailable) {
+		// An answer from this resolver already showed it cannot report AD,
+		// so the failed probe lost nothing.
+		unavailable, adFailure = true, ""
+	}
+	switch {
+	case unavailable:
 		res.ADCheck = report.ADCheckNA
-	} else {
+	case adFailure != "":
+		// Unknown, not "absent": the resolver gave no answer to read the bit from.
+		res.ADCheck = report.ADCheckFailed
+		res.ADProbeError = adFailure
+	default:
 		res.ResolverAD = observed
 		res.AD = observed
 		if observed {
@@ -63,6 +88,35 @@ func Check(ctx context.Context, req Request, deps Deps) report.DNSSECResult {
 	EnrichRecommendations(&res)
 	ApplyStatus(&res)
 	return res
+}
+
+// lookupFailureReason names why probeAnswer called a lookup inconclusive:
+// the transport error text on one line, or the RCODE name.
+func lookupFailureReason(qr QueryResult, err error) string {
+	if err != nil {
+		if msg := strings.Join(strings.Fields(err.Error()), " "); msg != "" {
+			return msg
+		}
+		return "lookup error"
+	}
+	return rcodeName(qr.Status)
+}
+
+// rcodeName returns the RFC 1035 / RFC 6895 mnemonic for the RCODEs a resolver
+// commonly returns on failure, or "RCODE n" for the rest.
+func rcodeName(rcode int) string {
+	switch rcode {
+	case 1:
+		return "FORMERR"
+	case rcodeSERVFAIL:
+		return "SERVFAIL"
+	case 4:
+		return "NOTIMP"
+	case 5:
+		return "REFUSED"
+	default:
+		return fmt.Sprintf("RCODE %d", rcode)
+	}
 }
 
 func insecureOnlyDS(present bool, records []string) bool {

@@ -116,6 +116,12 @@ var statusContractCases = []struct {
 		status:   "info",
 		fields:   map[string]any{"SelectorsFound": []string{}, "WildcardDetected": false},
 	},
+	{
+		protocol: "DKIM",
+		name:     "fail every selector lookup failed (empty SelectorsFound means unknown)",
+		status:   "fail",
+		fields:   map[string]any{"SelectorsFound": []string{}, "WildcardDetected": false, "LookupError": "txt doh rcode 2"},
+	},
 	// MTA-STS
 	{
 		protocol: "MTA-STS",
@@ -159,6 +165,12 @@ var statusContractCases = []struct {
 		status:   "info",
 		fields:   map[string]any{"DNSAdvertised": false, "Mode": "", "PolicySyntaxOK": false},
 	},
+	{
+		protocol: "MTA-STS",
+		name:     "fail DNS lookup failed (DNSAdvertised false means unknown, not absent)",
+		status:   "fail",
+		fields:   map[string]any{"DNSAdvertised": false, "LookupError": "txt doh rcode 2"},
+	},
 	// TLS-RPT
 	{
 		protocol: "TLS-RPT",
@@ -189,6 +201,12 @@ var statusContractCases = []struct {
 		name:     "info not published",
 		status:   "info",
 		fields:   map[string]any{"Present": false, "SyntaxOK": false},
+	},
+	{
+		protocol: "TLS-RPT",
+		name:     "fail DNS lookup failed (Present false means unknown, not absent)",
+		status:   "fail",
+		fields:   map[string]any{"Present": false, "SyntaxOK": false, "LookupError": "txt doh rcode 2"},
 	},
 	// DANE
 	{
@@ -231,6 +249,12 @@ var statusContractCases = []struct {
 		status:   "info",
 		fields:   map[string]any{"AdvertisedFor": []string{}, "DNSSECValidated": false, "SyntaxOK": false},
 	},
+	{
+		protocol: "DANE",
+		name:     "fail TLSA lookup failed (empty AdvertisedFor means unknown, not absent)",
+		status:   "fail",
+		fields:   map[string]any{"AdvertisedFor": []string{}, "LookupFailedFor": []string{"mx.example.com"}, "LookupError": "tlsa doh rcode 2"},
+	},
 	// DNSSEC
 	{
 		protocol: "DNSSEC",
@@ -269,6 +293,24 @@ var statusContractCases = []struct {
 		name:     "info TLD unsupported",
 		status:   "info",
 		fields:   map[string]any{"TLDSupported": false, "DSPresent": false},
+	},
+	{
+		protocol: "DNSSEC",
+		name:     "fail DS lookup failed (DSPresent false means unknown, not absent)",
+		status:   "fail",
+		fields:   map[string]any{"DSPresent": false, "DSLookupError": "SERVFAIL", "TLDSupported": true},
+	},
+	{
+		protocol: "DNSSEC",
+		name:     "warn DS present, DNSKEY lookup failed",
+		status:   "warn",
+		fields:   map[string]any{"DSPresent": true, "DNSKEYPresent": false, "DNSKEYLookupError": "SERVFAIL", "SyntaxOK": true, "TLDSupported": true},
+	},
+	{
+		protocol: "DNSSEC",
+		name:     "warn DS DNSKEY present, AD probe failed (unknown, not absent)",
+		status:   "warn",
+		fields:   map[string]any{"DSPresent": true, "DNSKEYPresent": true, "ADCheck": "failed", "ADProbeError": "SERVFAIL", "SyntaxOK": true, "TLDSupported": true},
 	},
 	// NullMX
 	{
@@ -392,6 +434,24 @@ func TestAssessorStatusFields(t *testing.T) {
 	rfc4035.ApplyStatus(dnssecAD)
 	if dnssecAD.Status != "warn" {
 		t.Errorf("DNSSEC DS+AD without DNSKEY: status=%s want=warn", dnssecAD.Status)
+	}
+
+	dnssecDSFailed := &report.DNSSECResult{DSLookupError: "SERVFAIL", TLDSupported: true}
+	rfc4035.ApplyStatus(dnssecDSFailed)
+	if dnssecDSFailed.Status != "fail" {
+		t.Errorf("DNSSEC DS lookup failed: status=%s want=fail", dnssecDSFailed.Status)
+	}
+
+	dnssecKeyFailed := &report.DNSSECResult{DSPresent: true, DNSKEYLookupError: "SERVFAIL", SyntaxOK: true, TLDSupported: true}
+	rfc4035.ApplyStatus(dnssecKeyFailed)
+	if dnssecKeyFailed.Status != "warn" {
+		t.Errorf("DNSSEC DNSKEY lookup failed with DS present: status=%s want=warn", dnssecKeyFailed.Status)
+	}
+
+	dnssecADFailed := &report.DNSSECResult{DSPresent: true, DNSKEYPresent: true, ADCheck: report.ADCheckFailed, ADProbeError: "SERVFAIL", SyntaxOK: true, TLDSupported: true}
+	rfc4035.ApplyStatus(dnssecADFailed)
+	if dnssecADFailed.Status != "warn" {
+		t.Errorf("DNSSEC AD probe failed with DS and DNSKEY present: status=%s want=warn", dnssecADFailed.Status)
 	}
 
 	dane := &report.DANEResult{

@@ -124,6 +124,11 @@ func scored(ds ...string) *report.DNSSECResult {
 	return &report.DNSSECResult{DSPresent: len(ds) > 0, DSRecords: ds, TLDSupported: true}
 }
 
+// scoredDSFailed is the scored result after a failed DS lookup: no DS, and the reason why.
+func scoredDSFailed() *report.DNSSECResult {
+	return &report.DNSSECResult{TLDSupported: true, DSLookupError: "SERVFAIL"}
+}
+
 func records(kv map[string][]string) map[string][]string {
 	out := map[string][]string{domain + "/1": {"192.0.2.1"}} // name exists
 	for k, v := range kv {
@@ -160,17 +165,18 @@ func TestCheck(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		recs       map[string][]string
-		errs       map[string]error
-		rcodes     map[string]int
-		req        *report.DNSSECResult
-		wantStatus string
-		wantMatch  string
-		wantDenial string
-		wantFind   []string
-		notFind    []string
-		maxQueries int
+		name        string
+		recs        map[string][]string
+		errs        map[string]error
+		rcodes      map[string]int
+		req         *report.DNSSECResult
+		wantStatus  string
+		wantMessage string
+		wantMatch   string
+		wantDenial  string
+		wantFind    []string
+		notFind     []string
+		maxQueries  int
 	}{
 		{
 			name:       "healthy with NSEC3 and no salt",
@@ -260,36 +266,82 @@ func TestCheck(t *testing.T) {
 			wantStatus: "info",
 		},
 		{
+			// The scored check saw a clean absence, so DS is not asked again.
 			name:       "signed but not chained",
 			recs:       records(map[string][]string{key(dnsrr.TypeDNSKEY): {z.ksk, z.zsk}}),
 			req:        scored(),
-			wantStatus: "warn", wantMatch: "unknown", wantDenial: "nsec",
+			wantStatus: "warn", wantMatch: "unknown", wantDenial: "nsec", maxQueries: 4,
 			wantFind: []string{"parent has no DS record"},
 		},
 		{
-			// The scored check drops DS lookup errors, so its empty DS can
-			// mean "failed". The collector asks again before it claims absence.
-			name:       "scored result without DS and a failing DS lookup makes no claim",
-			recs:       records(map[string][]string{key(dnsrr.TypeDNSKEY): {z.ksk, z.zsk}}),
-			errs:       map[string]error{key(dnsrr.TypeDS): errors.New("timeout")},
-			req:        scored(),
-			wantStatus: "pass", wantMatch: "unknown", wantDenial: "nsec",
-			notFind: []string{"parent has no DS record"},
-		},
-		{
-			name:       "scored result without DS and a SERVFAIL DS lookup makes no claim",
-			recs:       records(map[string][]string{key(dnsrr.TypeDNSKEY): {z.ksk, z.zsk}}),
-			rcodes:     map[string]int{key(dnsrr.TypeDS): 2},
-			req:        scored(),
-			wantStatus: "pass", wantMatch: "unknown", wantDenial: "nsec",
-			notFind: []string{"parent has no DS record"},
-		},
-		{
-			name:       "scored result without DS, DS found when asked again",
+			// A clean absence in the scored result is final, whatever a second DS query would say.
+			name:       "scored clean absence is not asked again",
 			recs:       records(map[string][]string{key(dnsrr.TypeDNSKEY): {z.ksk, z.zsk}, key(dnsrr.TypeDS): {z.ds}}),
 			req:        scored(),
+			wantStatus: "warn", wantMatch: "unknown", wantDenial: "nsec", maxQueries: 4,
+			wantFind: []string{"parent has no DS record"},
+		},
+		{
+			// The scored check reports a failed DS lookup in DSLookupError.
+			// The collector asks again before it claims absence.
+			name:       "scored DS lookup failed and a failing DS lookup makes no claim",
+			recs:       records(map[string][]string{key(dnsrr.TypeDNSKEY): {z.ksk, z.zsk}}),
+			errs:       map[string]error{key(dnsrr.TypeDS): errors.New("timeout")},
+			req:        scoredDSFailed(),
+			wantStatus: "pass", wantMatch: "unknown", wantDenial: "nsec",
+			notFind: []string{"parent has no DS record"},
+		},
+		{
+			name:       "scored DS lookup failed and a SERVFAIL DS lookup makes no claim",
+			recs:       records(map[string][]string{key(dnsrr.TypeDNSKEY): {z.ksk, z.zsk}}),
+			rcodes:     map[string]int{key(dnsrr.TypeDS): 2},
+			req:        scoredDSFailed(),
+			wantStatus: "pass", wantMatch: "unknown", wantDenial: "nsec",
+			notFind: []string{"parent has no DS record"},
+		},
+		{
+			name:       "scored DS lookup failed, DS found when asked again",
+			recs:       records(map[string][]string{key(dnsrr.TypeDNSKEY): {z.ksk, z.zsk}, key(dnsrr.TypeDS): {z.ds}}),
+			req:        scoredDSFailed(),
 			wantStatus: "pass", wantMatch: "yes", wantDenial: "nsec", maxQueries: 5,
 			notFind: []string{"parent has no DS record"},
+		},
+		{
+			name:       "scored DS lookup failed, DS cleanly absent when asked again",
+			recs:       records(map[string][]string{key(dnsrr.TypeDNSKEY): {z.ksk, z.zsk}}),
+			req:        scoredDSFailed(),
+			wantStatus: "warn", wantMatch: "unknown", wantDenial: "nsec", maxQueries: 5,
+			wantFind: []string{"parent has no DS record"},
+		},
+		{
+			// No keys and no DS answer: the zone is not called unsigned.
+			name:        "scored DS lookup failed, no keys, DS lookup fails again",
+			recs:        records(nil),
+			errs:        map[string]error{key(dnsrr.TypeDS): errors.New("timeout")},
+			req:         scoredDSFailed(),
+			wantStatus:  "info",
+			wantMessage: msgDSLookupFailed, maxQueries: 2,
+		},
+		{
+			name:        "scored DS lookup failed, no keys, DS cleanly absent when asked again",
+			recs:        records(nil),
+			req:         scoredDSFailed(),
+			wantStatus:  "info",
+			wantMessage: msgUnsigned, maxQueries: 2,
+		},
+		{
+			name:        "scored DS lookup failed, no keys, DS found when asked again",
+			recs:        records(map[string][]string{key(dnsrr.TypeDS): {z.ds}}),
+			req:         scoredDSFailed(),
+			wantStatus:  "info",
+			wantMessage: msgNoKeys, wantMatch: "unknown", maxQueries: 2,
+		},
+		{
+			name:        "no scored result, no keys, DS lookup fails",
+			recs:        records(nil),
+			errs:        map[string]error{key(dnsrr.TypeDS): errors.New("timeout")},
+			wantStatus:  "info",
+			wantMessage: msgDSLookupFailed, maxQueries: 2,
 		},
 		{
 			name:       "parent cannot hold a DS: no DS question, no claim",
@@ -405,6 +457,9 @@ func TestCheck(t *testing.T) {
 			if res.Status != tt.wantStatus {
 				t.Fatalf("status = %q (%s), want %q; findings %q", res.Status, res.Message, tt.wantStatus, res.Findings)
 			}
+			if tt.wantMessage != "" && res.Message != tt.wantMessage {
+				t.Fatalf("message = %q, want %q", res.Message, tt.wantMessage)
+			}
 			if tt.wantStatus != "info" || res.DSMatchesKey != "" {
 				if res.DSMatchesKey != tt.wantMatch {
 					t.Errorf("DSMatchesKey = %q, want %q", res.DSMatchesKey, tt.wantMatch)
@@ -452,7 +507,7 @@ func assertCopy(t *testing.T, res report.DNSSECDetailResult) {
 }
 
 func TestEveryMessageHasACode(t *testing.T) {
-	for _, m := range []string{msgGated, msgNoResolver, msgUnsigned, msgLookupFailed, msgNoKeys, msgSound, msgWarn, msgFail} {
+	for _, m := range []string{msgGated, msgNoResolver, msgUnsigned, msgLookupFailed, msgDSLookupFailed, msgNoKeys, msgSound, msgWarn, msgFail} {
 		res := report.DNSSECDetailResult{Status: "info", Message: m}
 		assertCopy(t, res)
 	}
