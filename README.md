@@ -20,6 +20,28 @@ Source is https://github.com/42Sec-Pte-Ltd/seclens.
 - BIMI. Informational only. It does not change the score.
 - Null MX (RFC 7505). Detects domains that do not receive mail.
 
+## Collectors
+
+Collectors gather more public evidence about a domain. They are unscored and opt-in. Without `--collect` the report and the DNS traffic are what they were before collectors existed, so bulk studies stay comparable.
+
+| Name | What it gathers | Extra traffic |
+| --- | --- | --- |
+| `providers` | Mailbox, gateway, sending, reporting and DNS hosting providers recognised from MX, SPF, DKIM, `rua` and NS names. | None. Derived from the report. |
+| `mx-hygiene` | Per MX host: IPv4 and IPv6 addresses, aliases, hosts that do not resolve or resolve to private space. | 3 DNS queries per MX host, for at most 10 hosts. |
+| `report-destinations` | Where DMARC and TLS-RPT reports go, whether an external DMARC destination authorises the domain (`_report._dmarc`), and whether the destination accepts mail. | One TXT query per external DMARC destination and one MX query per mailbox host, 16 at most. |
+| `dnssec-detail` | DNSKEY inventory, DS to DNSKEY linkage with digest check, NSEC3 parameters, CDS and CDNSKEY. | 1 DNS query for an unsigned zone, 4 for a signed one. |
+| `caa` | CAA records on the path to the domain (RFC 8659), including `issuemail` (RFC 9495) and `issuevmc`. | One DNS query per name on the path, up to the TLD. |
+| `client-access` | SRV records for submission, IMAP, POP3 and JMAP (RFC 6186, RFC 8314). Mail domains only. | 8 DNS queries. |
+| `smtp-extensions` | SMTP extensions each probed MX advertises before and after STARTTLS. | One more `EHLO` inside sessions the assessor already opens. |
+| `references` | The RFC and section behind each check and finding, under `references` in JSON and at the end of the text report. | None. Adds several kilobytes per report, so leave it out of bulk runs. |
+
+```bash
+./seclens assess --collect all example.com
+./seclens assess --collect providers,report-destinations --format jsonl --file domains.txt
+```
+
+Collectors use passive DNS only. They open no new connection and send no mail. A collector result has a `Status` of `pass`, `warn`, `fail` or `info`, and it never changes the score or the band.
+
 Bulk assessment uses bounded concurrency. Output is text, JSON, or JSONL. JSON DoH resolvers default to Cloudflare. Google and Quad9 are supported.
 
 ## MCP Server

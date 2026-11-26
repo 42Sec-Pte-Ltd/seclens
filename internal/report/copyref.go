@@ -186,4 +186,5 @@ func AttachCopyRefs(r *Report) {
 		r.BIMI.MessageRef = classifyMessage(r.BIMI.Message)
 		r.BIMI.FindingRefs = classifyList(r.BIMI.Findings)
 	}
+	attachCollectorCopyRefs(r)
 }

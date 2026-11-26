@@ -24,6 +24,7 @@ var (
 	flagFormat      = flag.String("format", "text", "Output format: text, json, jsonl")
 	flagTimeout     = flag.Duration("timeout", 30*time.Second, "Overall timeout per domain")
 	flagResolver    = flag.String("resolver", "cloudflare", "DoH resolver(s): cloudflare, google, quad9 (comma-separated for pool)")
+	flagCollect     = flag.String("collect", "", "Unscored collectors to run: all, none, or a comma-separated list of caa, client-access, dnssec-detail, mx-hygiene, providers, references, report-destinations, smtp-extensions")
 	flagSMTP        = flag.Bool("smtp", false, "Unused (accepted for compatibility). STARTTLS on port 25 is probed automatically for MTA-STS and DANE.")
 	flagFile        = flag.String("file", "", "Read domains from file (one per line)")
 	flagStdin       = flag.Bool("stdin", false, "Read domains from stdin (one per line)")
@@ -48,11 +49,16 @@ Examples:
   seclens assess --format jsonl example.com google.com
   seclens assess --concurrency 64 --file domains.txt --format jsonl
   seclens assess --stdin --format json < domains.txt | jq -c .
+  seclens assess --collect all example.com
+  seclens assess --collect providers,report-destinations --format jsonl --file domains.txt
 
 Control set aligned with the SecLens Top-1M study
 https://seclens.one/research/2026-07-email-security-top1m/
 (SPF/DMARC/MTA-STS full policy validation, DNSSEC, DANE/TLSA, DKIM, TLS-RPT).
 BIMI is reported and not scored.
+
+--collect adds unscored evidence and never changes the score. Without it the
+report and the DNS traffic are the same as in earlier versions.
 `)
 }
 
@@ -140,10 +146,17 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	collectors, err := assessor.ParseCollectors(*flagCollect)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error in --collect: %v\n", err)
+		os.Exit(2)
+	}
+
 	opts := assessor.AssessmentOpts{
 		Timeout:  *flagTimeout,
 		DoSMTP:   *flagSMTP,
 		Resolver: *flagResolver,
+		Collect:  collectors,
 	}
 
 	filtered := make([]string, 0, len(domains))

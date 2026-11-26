@@ -18,13 +18,16 @@ const maxExtraDANEProbes = 3
 // smtpDialHook, when set, replaces the production dial. Assessment tests set it so they do not open port 25.
 var smtpDialHook func(ctx context.Context, network, address string) (net.Conn, error)
 
-func newSMTPSession() *smtptls.Session {
+// newSMTPSession returns the per-assessment port-25 session cache.
+// extensions turns on the SMTP extension inventory (CollectSMTPExt).
+func newSMTPSession(extensions bool) *smtptls.Session {
 	return smtptls.NewSession(smtptls.Deps{
-		DNS:     mtastsDNS{},
-		Gate:    stdGate{},
-		IPGuard: mtastsIPGuard{},
-		Dial:    smtpDialHook,
-		PTR:     lookupPTR,
+		DNS:        mtastsDNS{},
+		Gate:       stdGate{},
+		IPGuard:    mtastsIPGuard{},
+		Dial:       smtpDialHook,
+		PTR:        lookupPTR,
+		Extensions: extensions,
 	})
 }
 

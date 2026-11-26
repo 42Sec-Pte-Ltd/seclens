@@ -54,6 +54,9 @@ type AssessmentOpts struct {
 	NoMTASTSFetch bool
 	// TraceDNS keeps multi-provider DoH provenance on the report (bulk JSONL usually leaves this off).
 	TraceDNS bool
+	// Collect lists the unscored collectors to run. Empty runs none, so the
+	// report and the DNS traffic are what they were before collectors existed.
+	Collect []Collector
 }
 
 // Assess performs all implemented checks for a single domain and returns a Report.
@@ -79,6 +82,8 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 
 	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
+
+	collect := newCollectSet(opts.Collect)
 
 	var dnsTrace *dnsTraceCollector
 	if opts.TraceDNS {
@@ -167,7 +172,8 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 	}
 
 	ch := make(chan result, 1)
-	sess := newSMTPSession()
+	sess := newSMTPSession(collect.has(CollectSMTPExt))
+	early := startEarlyCollectors(ctx, domain, r.Profile, mxs, collect)
 
 	go func() {
 		res := result{}
@@ -207,6 +213,7 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 		ch <- res
 	}()
 
+	fanIn := false
 	select {
 	case res := <-ch:
 		if r.Profile == ProfileNoMX || r.Profile == ProfileNullMX {
@@ -231,6 +238,7 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 		applyMailDomainStatus(&r)
 		bimiRes := CheckBIMI(ctx, domain, r.DMARC)
 		r.BIMI = &bimiRes
+		fanIn = true
 	case <-ctx.Done():
 		r.Errors = append(r.Errors, fmt.Sprintf("assessment timed out or cancelled: %v", ctx.Err()))
 	}
@@ -240,11 +248,22 @@ func Assess(ctx context.Context, domain string, opts AssessmentOpts) (report.Rep
 	}
 	applyDANELive(ctx, &r, sess)
 
+	// Collectors come after every scored step, so the time they take can
+	// never cancel a scored lookup or probe.
+	early.wait(&r)
+	if fanIn {
+		runLateCollectors(ctx, &r, collect)
+	}
+
 	PopulateCheckScores(&r)
 	r.ApplicableMax = ComputeApplicableMax(r)
 	r.Score = ComputeScore(r)
 	PopulateProfileFields(&r)
+	applyDerivedCollectors(&r, collect)
 	report.AttachCopyRefs(&r)
+	if collect.has(CollectReferences) {
+		r.References = report.BuildReferences(&r)
+	}
 	if r.Profile == ProfileNXDOMAIN {
 		r.Band = ""
 	} else {

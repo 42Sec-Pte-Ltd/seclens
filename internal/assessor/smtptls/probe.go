@@ -26,6 +26,9 @@ import (
 const (
 	dialTimeout   = 8 * time.Second
 	legacyTimeout = 3 * time.Second
+	// extensionTimeout bounds the EHLO sent after the handshake when the
+	// extension inventory is on.
+	extensionTimeout = 3 * time.Second
 )
 
 // Observation is one MX host. Certs is the presented chain, leaf first.
@@ -62,6 +65,9 @@ type Deps struct {
 	PTR     func(ctx context.Context, ip net.IP) ([]string, error)
 	Now     func() time.Time
 	Roots   *x509.CertPool
+	// Extensions records the SMTP extensions the server advertises. It is off
+	// by default so the session and the report stay as they were.
+	Extensions bool
 }
 
 // Session caches one Observation per host for a single assessment.
@@ -147,7 +153,7 @@ func (s *Session) probe(ctx context.Context, host string) Observation {
 	if err != nil {
 		return rec
 	}
-	obs := readSession(ctx, conn, host, s.deps.Roots, s.now())
+	obs := readSessionExt(ctx, conn, host, s.deps.Roots, s.now(), s.deps.Extensions)
 	obs.IP = ip
 	if obs.Host.Reachable && obs.Host.STARTTLS == report.MXTLSSTARTTLSOffered {
 		obs.Host.LegacyTLS = s.legacy(ctx, addr, host)
@@ -247,6 +253,12 @@ func matchName(equal bool, host string, seen bool) string {
 
 // readSession speaks SMTP on an already-open connection and closes it.
 func readSession(ctx context.Context, conn net.Conn, host string, roots *x509.CertPool, now time.Time) Observation {
+	return readSessionExt(ctx, conn, host, roots, now, false)
+}
+
+// readSessionExt is readSession with the opt-in extension inventory. With
+// extensions false the exchange and the Observation are unchanged.
+func readSessionExt(ctx context.Context, conn net.Conn, host string, roots *x509.CertPool, now time.Time, extensions bool) Observation {
 	obs := Observation{Host: report.MXTLSHost{Host: host}}
 	var tlsConn *tls.Conn
 	defer func() {
@@ -291,6 +303,12 @@ func readSession(ctx context.Context, conn net.Conn, host string, roots *x509.Ce
 	}
 	obs.Host.EHLOHost = smtpHostname(lines)
 	obs.Host.EHLOMatch = matchName(strings.EqualFold(obs.Host.EHLOHost, host), host, obs.Host.EHLOHost != "")
+	if extensions {
+		pre := parseExtensions(lines)
+		obs.Host.EHLOExt = pre.keywords
+		obs.Host.AuthBeforeTLS = pre.auth
+		obs.Host.SizeLimit = pre.size
+	}
 	if !ehloAdvertisesSTARTTLS(lines) {
 		obs.Host.STARTTLS = report.MXTLSSTARTTLSPlain
 		obs.Host.Error = report.MXTLSErrNoSTARTTLS
@@ -312,6 +330,14 @@ func readSession(ctx context.Context, conn net.Conn, host string, roots *x509.Ce
 	hsErr := tlsConn.HandshakeContext(ctx)
 	state := tlsConn.ConnectionState()
 	fillTLS(&obs, state, hsErr, roots, now)
+	if extensions && hsErr == nil {
+		// The inventory is optional evidence. Give a silent server a short
+		// wait, not the rest of the session deadline.
+		if short := time.Now().Add(extensionTimeout); short.Before(deadline) {
+			_ = conn.SetDeadline(short)
+		}
+		postTLSExtensions(&obs, tlsConn)
+	}
 	return obs
 }
 

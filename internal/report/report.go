@@ -38,6 +38,18 @@ type Report struct {
 	// BIMI is informational. ComputeScore and ComputeApplicableMax ignore it.
 	BIMI *BIMIResult `json:"BIMI,omitempty"`
 
+	// Unscored collectors. Each is nil unless the caller opted in to it.
+	// ComputeScore and ComputeApplicableMax ignore all of them.
+	CAA                *CAAResult          `json:"CAA,omitempty"`
+	ClientAccess       *ClientAccessResult `json:"ClientAccess,omitempty"`
+	MXHygiene          *MXHygieneResult    `json:"MXHygiene,omitempty"`
+	DNSSECDetail       *DNSSECDetailResult `json:"DNSSECDetail,omitempty"`
+	ReportDestinations *ReportDestResult   `json:"ReportDestinations,omitempty"`
+	Providers          *ProvidersResult    `json:"Providers,omitempty"`
+	// References links the checks and findings of this report to the standards
+	// behind them. Nil unless the caller opted in.
+	References *References `json:"references,omitempty"`
+
 	Errors []string
 	Score  int // 0-100 rough. Omitted from JSON when Status is nxdomain.
 
@@ -183,6 +195,8 @@ func (r Report) PrintText(w io.Writer) {
 		}
 	}
 
+	r.printCollectors(w)
+
 	// Issues section - direct and simple (no fancy interface tricks)
 	hasIssues := false
 	printIssue := func(issues []string) {
@@ -214,6 +228,7 @@ func (r Report) PrintText(w io.Writer) {
 			fmt.Fprintf(w, "  ! %s\n", e)
 		}
 	}
+	r.References.printText(w)
 	fmt.Fprintln(w)
 }
 
@@ -483,6 +498,17 @@ type MXTLSHost struct {
 	EHLOMatch       string   `json:"EHLOMatch,omitempty"`
 	PTRNames        []string `json:"PTRNames,omitempty"`
 	PTRMatch        string   `json:"PTRMatch,omitempty"`
+
+	// SMTP extension inventory, recorded only when the smtp-extensions
+	// collector is on. Keywords are sanitised, sorted and capped.
+	// EHLOExtTLS and RequireTLS need a TLS session whose certificate
+	// validated: on a host with an expired, untrusted or mismatched
+	// certificate they are empty because they were not observed.
+	EHLOExt       []string `json:"EHLOExt,omitempty"`
+	EHLOExtTLS    []string `json:"EHLOExtTLS,omitempty"`
+	RequireTLS    bool     `json:"RequireTLS,omitempty"`
+	AuthBeforeTLS bool     `json:"AuthBeforeTLS,omitempty"`
+	SizeLimit     int64    `json:"SizeLimit,omitempty"`
 }
 
 // DANEHost is the live STARTTLS observation for one MX that publishes TLSA.

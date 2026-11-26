@@ -417,6 +417,27 @@ func parseDNSMessage(msg []byte, qtype uint16) (int, []wireRR, error) {
 	return rcode, answers, nil
 }
 
+// quoteCharString renders bytes as a quoted character-string in zone-file
+// presentation: backslash and quote are escaped, and any byte outside
+// printable ASCII becomes a three-digit decimal escape (RFC 1035 section 5.1).
+func quoteCharString(b []byte) string {
+	var out strings.Builder
+	out.WriteByte('"')
+	for _, c := range b {
+		switch {
+		case c == '"' || c == '\\':
+			out.WriteByte('\\')
+			out.WriteByte(c)
+		case c < 0x20 || c > 0x7e:
+			fmt.Fprintf(&out, "\\%03d", c)
+		default:
+			out.WriteByte(c)
+		}
+	}
+	out.WriteByte('"')
+	return out.String()
+}
+
 func presentRData(msg []byte, typ uint16, rdata []byte, rdataOff int) (string, error) {
 	switch typ {
 	case 1:
@@ -454,7 +475,36 @@ func presentRData(msg []byte, typ uint16, rdata []byte, rdataOff int) (string, e
 			i += n
 		}
 		return b.String(), nil
-	case 43:
+	case 33:
+		if len(rdata) < 7 {
+			return "", fmt.Errorf("bad SRV rdata")
+		}
+		target, _, err := decodeDNSName(msg, rdataOff+6)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%d %d %d %s.",
+			binary.BigEndian.Uint16(rdata[:2]),
+			binary.BigEndian.Uint16(rdata[2:4]),
+			binary.BigEndian.Uint16(rdata[4:6]),
+			target,
+		), nil
+	case 51:
+		if len(rdata) < 5 || 5+int(rdata[4]) != len(rdata) {
+			return "", fmt.Errorf("bad NSEC3PARAM rdata")
+		}
+		salt := "-"
+		if rdata[4] > 0 {
+			salt = strings.ToUpper(hex.EncodeToString(rdata[5:]))
+		}
+		return fmt.Sprintf("%d %d %d %s", rdata[0], rdata[1], binary.BigEndian.Uint16(rdata[2:4]), salt), nil
+	case 257:
+		if len(rdata) < 2 || 2+int(rdata[1]) > len(rdata) {
+			return "", fmt.Errorf("bad CAA rdata")
+		}
+		tagEnd := 2 + int(rdata[1])
+		return fmt.Sprintf("%d %s %s", rdata[0], rdata[2:tagEnd], quoteCharString(rdata[tagEnd:])), nil
+	case 43, 59:
 		if len(rdata) < 4 {
 			return "", fmt.Errorf("bad DS rdata")
 		}
@@ -464,7 +514,7 @@ func presentRData(msg []byte, typ uint16, rdata []byte, rdataOff int) (string, e
 			rdata[3],
 			strings.ToUpper(hex.EncodeToString(rdata[4:])),
 		), nil
-	case 48:
+	case 48, 60:
 		if len(rdata) < 4 {
 			return "", fmt.Errorf("bad DNSKEY rdata")
 		}

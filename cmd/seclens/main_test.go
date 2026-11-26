@@ -99,6 +99,33 @@ func TestBinaryAssessFileSmoke(t *testing.T) {
 	}
 }
 
+func TestBinaryRejectsUnknownCollector(t *testing.T) {
+	root := mustModuleRoot(t)
+	bin := filepath.Join(t.TempDir(), "seclens")
+
+	build := exec.Command("go", "build", "-o", bin, "./cmd/seclens")
+	build.Dir = root
+	if err := build.Run(); err != nil {
+		t.Fatalf("build failed: %v", err)
+	}
+
+	run := exec.Command(bin, "assess", "--collect", "caa,bogus", "example.invalid")
+	var out bytes.Buffer
+	run.Stdout = &out
+	run.Stderr = &out
+	err := runWithTimeout(run, 20*time.Second)
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 2 {
+		t.Fatalf("want exit 2 for an unknown collector, got err=%v output=%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), `unknown collector "bogus"`) {
+		t.Fatalf("error does not name the collector: %s", out.String())
+	}
+	if strings.Contains(out.String(), `"Domain"`) {
+		t.Fatalf("assessment ran despite a bad --collect: %s", out.String())
+	}
+}
+
 func mustModuleRoot(t *testing.T) string {
 	t.Helper()
 	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}").Output()

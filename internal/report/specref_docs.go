@@ -1,0 +1,56 @@
+package report
+
+// docTitles maps a document name to its title, as listed by the RFC Editor
+// index (RFCs) or the datatracker (drafts). A document that is missing here
+// is still cited, without a title; TestEveryCitedDocumentHasTitle lists gaps.
+var docTitles = map[string]string{
+	"RFC 1035": "Domain Names - Implementation and Specification",
+	"RFC 1870": "SMTP Service Extension for Message Size Declaration",
+	"RFC 2181": "Clarifications to the DNS Specification",
+	"RFC 2782": "A DNS RR for specifying the location of services (DNS SRV)",
+	"RFC 3110": "RSA/SHA-1 SIGs and RSA KEYs in the Domain Name System (DNS)",
+	"RFC 3207": "SMTP Service Extension for Secure SMTP over Transport Layer Security",
+	"RFC 3597": "Handling of Unknown DNS Resource Record (RR) Types",
+	"RFC 4033": "DNS Security Introduction and Requirements",
+	"RFC 4034": "Resource Records for the DNS Security Extensions",
+	"RFC 4035": "Protocol Modifications for the DNS Security Extensions",
+	"RFC 4509": "Use of SHA-256 in DNSSEC Delegation Signer (DS) Resource Records (RRs)",
+	"RFC 5011": "Automated Updates of DNS Security (DNSSEC) Trust Anchors",
+	"RFC 5155": "DNS Security (DNSSEC) Hashed Authenticated Denial of Existence",
+	"RFC 5321": "Simple Mail Transfer Protocol",
+	"RFC 6186": "Use of SRV Records for Locating Email Submission/Access Services",
+	"RFC 6376": "DomainKeys Identified Mail (DKIM) Signatures",
+	"RFC 6531": "SMTP Extension for Internationalized Email",
+	"RFC 6698": "The DNS-Based Authentication of Named Entities (DANE) Transport Layer Security (TLS) Protocol: TLSA",
+	"RFC 6781": "DNSSEC Operational Practices, Version 2",
+	"RFC 6844": "DNS Certification Authority Authorization (CAA) Resource Record",
+	"RFC 7208": "Sender Policy Framework (SPF) for Authorizing Use of Domains in Email, Version 1",
+	"RFC 7344": "Automating DNSSEC Delegation Trust Maintenance",
+	"RFC 7489": "Domain-based Message Authentication, Reporting, and Conformance (DMARC)",
+	"RFC 7505": "A \"Null MX\" No Service Resource Record for Domains That Accept No Mail",
+	"RFC 7671": "The DNS-Based Authentication of Named Entities (DANE) Protocol: Updates and Operational Guidance",
+	"RFC 7672": "SMTP Security via Opportunistic DNS-Based Authentication of Named Entities (DANE) Transport Layer Security (TLS)",
+	"RFC 8078": "Managing DS Records from the Parent via CDS/CDNSKEY",
+	"RFC 8301": "Cryptographic Algorithm and Key Usage Update to DomainKeys Identified Mail (DKIM)",
+	"RFC 8314": "Cleartext Considered Obsolete: Use of Transport Layer Security (TLS) for Email Submission and Access",
+	"RFC 8460": "SMTP TLS Reporting",
+	"RFC 8461": "SMTP MTA Strict Transport Security (MTA-STS)",
+	"RFC 8463": "A New Cryptographic Signature Method for DomainKeys Identified Mail (DKIM)",
+	"RFC 8616": "Email Authentication for Internationalized Mail",
+	"RFC 8620": "The JSON Meta Application Protocol (JMAP)",
+	"RFC 8624": "Algorithm Implementation Requirements and Usage Guidance for DNSSEC",
+	"RFC 8659": "DNS Certification Authority Authorization (CAA) Resource Record",
+	"RFC 8689": "SMTP Require TLS Option",
+	"RFC 9276": "Guidance for NSEC3 Parameter Settings",
+	"RFC 9495": "Certification Authority Authorization (CAA) Processing for Email Addresses",
+	"RFC 9904": "DNSSEC Cryptographic Algorithm Recommendation Update Process",
+	"RFC 9906": "Deprecate Usage of ECC-GOST within DNSSEC",
+	"RFC 9990": "Domain-Based Message Authentication, Reporting, and Conformance (DMARC) Aggregate Reporting",
+	"RFC 9991": "Domain-Based Message Authentication, Reporting, and Conformance (DMARC) Failure Reporting",
+	"RFC 9989": "Domain-Based Message Authentication, Reporting, and Conformance (DMARC)",
+
+	bimiDraft: "Brand Indicators for Message Identification (BIMI)",
+	// Not an IETF document. Title as on the document that the IANA CAA
+	// property registry links for issuevmc.
+	bimiVMCDoc: "Minimum Security Requirements for Issuance of Mark Certificates",
+}

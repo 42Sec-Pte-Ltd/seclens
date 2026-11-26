@@ -544,9 +544,14 @@ func (c *DoHClient) LookupRRWithMeta(ctx context.Context, name string, qtype uin
 			continue
 		}
 		var data string
-		if qtype == 16 {
+		switch qtype {
+		case 16:
 			data = concatTXTSegments(a.Data)
-		} else {
+		case 257:
+			// CAA presentation data ends in a quoted value (`0 issue "ca.example"`).
+			// Trimming quotes would leave it unbalanced.
+			data = strings.TrimSpace(a.Data)
+		default:
 			data = strings.Trim(a.Data, `"`)
 		}
 		out = append(out, RR{
