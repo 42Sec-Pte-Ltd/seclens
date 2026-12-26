@@ -2,7 +2,9 @@
 
 Standalone Go CLI for the public email-security checks on [SecLens.ONE](https://seclens.one/).
 
-Scored protocols are SPF, DMARC, DKIM, MTA-STS, TLS-RPT, DANE, and DNSSEC. BIMI is informational and does not change the score. The assessor uses passive DNS and one HTTPS GET to the MTA-STS policy endpoint. It does not send mail.
+Scored protocols are SPF, DMARC, DKIM, MTA-STS, TLS-RPT, DANE, and DNSSEC. BIMI and post-quantum key exchange are informational and do not change the score.
+
+Besides DNS lookups, the assessor fetches the MTA-STS policy over HTTPS and, when a BIMI record names them, the logo and the evidence certificate. For the MTA-STS and DANE checks it opens SMTP sessions to MX hosts on port 25 (EHLO, STARTTLS, TLS handshake, QUIT). It does not send mail.
 
 Protocol logic lives in `internal/assessor/rfc*/` packages. Thin bridge files wire DNS lookups and scoring.
 
@@ -11,16 +13,19 @@ Source is https://github.com/42Sec-Pte-Ltd/seclens.
 ## Checks
 
 - SPF (RFC 7208). Presence, qualifiers, lookup limits, and common misconfiguration hints.
-- DMARC (RFC 7489). Policy, reporting tags, and enforcement.
+- DMARC (RFC 9989, which obsoletes RFC 7489). DNS tree walk, policy, reporting tags, and enforcement.
 - DKIM (RFC 6376). Common selector discovery.
-- MTA-STS (RFC 8461). DNS advertisement, one HTTPS GET of the policy, and MX matching.
+- MTA-STS (RFC 8461). DNS advertisement, one HTTPS GET of the policy, MX matching, and STARTTLS on the MX hosts.
 - TLS-RPT (RFC 8460). `_smtp._tls` advertisement and reporting URIs.
-- DANE (RFC 7672). TLSA records for discovered MX hosts.
-- DNSSEC (RFC 4034 and RFC 4035). DS presence and the DoH AD-bit signal.
+- DANE (RFC 7672). TLSA records for discovered MX hosts, compared with the certificate presented over STARTTLS.
+- DNSSEC (RFC 4034 and RFC 4035). DS and DNSKEY records and the DoH AD-bit signal.
 - BIMI. Informational only. It does not change the score.
 - Null MX (RFC 7505). Detects domains that do not receive mail.
+- Post-quantum key exchange. Informational only. It reports the TLS group negotiated with the MX hosts and the MTA-STS policy host.
 
-Bulk assessment uses bounded concurrency. Output is text, JSON, or JSONL. JSON DoH resolvers default to Cloudflare. Google and Quad9 are supported.
+Bulk assessment uses bounded concurrency. Output is text, JSON, or JSONL.
+
+DNS defaults to JSON DoH with `cloudflare,google`: Cloudflare is asked, and Google when Cloudflare fails or is slow, or for a second opinion on a missing record or the DNSSEC AD bit. PTR lookups for probed MX addresses use the system resolver.
 
 ## MCP Server
 
@@ -47,9 +52,9 @@ Cursor 1-Click Install opens [Add SecLens.ONE](cursor://anysphere.cursor-deeplin
 
 ## Dependencies
 
-Core DNS and HTTP use the Go standard library. One module dependency handles internationalized domain names.
+Core DNS and HTTP use the Go standard library. One direct module dependency handles internationalized domain names. It brings in `golang.org/x/text` indirectly.
 
-- [`golang.org/x/net/idna`](https://pkg.go.dev/golang.org/x/net/idna) handles punycode and IDNA for MTA-STS MX host matching.
+- [`golang.org/x/net/idna`](https://pkg.go.dev/golang.org/x/net/idna) handles punycode and IDNA for MX host names and MTA-STS matching.
 
 Run `go list -m all` after `go mod download` to inspect the module graph.
 
@@ -68,7 +73,11 @@ cat domains.txt | ./seclens assess --stdin --concurrency 12 --format jsonl > res
 ./seclens assess --file domains.txt --resolver google,cloudflare
 ```
 
-Resolver flag values are `cloudflare`, `google`, and `quad9`. Separate a pool with commas.
+`--resolver` takes `cloudflare`, `google`, and `quad9` (DoH, separate several with commas, asked in that order), `system` for the system's DNS server, or `host:port`. `system` and `host:port` do not use the AD bit.
+
+`--no-mta-sts-fetch` checks MTA-STS from DNS only and marks the policy as not fetched.
+
+`--dns-trace` adds the raw responses of the DoH providers to JSON and JSONL output (`dnsTrace` field).
 
 ## Tests
 

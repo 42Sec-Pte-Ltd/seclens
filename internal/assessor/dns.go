@@ -1,31 +1,84 @@
 package assessor
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"seclens/internal/assessor/dnsask"
 	"seclens/internal/assessor/rfc7505"
 	"seclens/internal/report"
 )
 
 const (
-	dohHedgeDelay      = 25 * time.Millisecond
+	// dohHedgeDelay is how long one provider may stay silent before the next one
+	// is asked too.
+	dohHedgeDelay      = time.Second
+	dohRetryPause      = 120 * time.Millisecond
 	dohMaxConnsPerHost = 64
 	dohTLSSessionCache = 256
+
+	// dohQueryBudget bounds one logical query across all providers and retries.
+	// The per-request HTTP timeout is 6 s, so the budget leaves room for one retry
+	// after a timed-out attempt and no more.
+	dohQueryBudget = 8 * time.Second
 )
+
+// DNS RCODEs the assessor distinguishes (RFC 1035 §4.1.1).
+const (
+	rcodeNoError  = 0
+	rcodeServFail = 2
+	rcodeNXDomain = 3
+)
+
+// RCodeError is a DNS answer that is neither NOERROR nor NXDOMAIN.
+// RFC 7208 §4.4 treats such an answer as a temporary error, not as "no record".
+type RCodeError struct {
+	Name  string
+	QType uint16
+	RCode int
+}
+
+func (e *RCodeError) Error() string {
+	return fmt.Sprintf("dns rcode %d (%s) for %s type %d", e.RCode, rcodeName(e.RCode), e.Name, e.QType)
+}
+
+func rcodeName(rcode int) string {
+	switch rcode {
+	case 0:
+		return "NOERROR"
+	case 1:
+		return "FORMERR"
+	case 2:
+		return "SERVFAIL"
+	case 3:
+		return "NXDOMAIN"
+	case 4:
+		return "NOTIMP"
+	case 5:
+		return "REFUSED"
+	default:
+		return "RCODE" + fmt.Sprint(rcode)
+	}
+}
+
+// rcodeFailed reports an RCODE that says nothing about whether the record exists.
+func rcodeFailed(rcode int) bool {
+	return rcode != rcodeNoError && rcode != rcodeNXDomain
+}
 
 // DoH provider base URLs (JSON API)
 var dohProviders = map[string]string{
@@ -44,7 +97,43 @@ type DoHResponse struct {
 		TTL  int    `json:"TTL"`
 		Data string `json:"data"`
 	} `json:"Answer"`
-	Comment []string `json:"Comment,omitempty"`
+	// Authority carries the SOA of a negative answer, which bounds its caching.
+	Authority []dohRecord `json:"Authority"`
+	Comment   dohComment  `json:"Comment,omitempty"`
+	size      int         // length of the JSON body
+}
+
+type dohRecord struct {
+	Name string `json:"name"`
+	Type int    `json:"type"`
+	TTL  int    `json:"TTL"`
+	Data string `json:"data"`
+}
+
+// dohComment is the informational Comment member of a JSON DoH answer.
+// Cloudflare sends an array of strings, Google sends one string. Either form,
+// or any other JSON value, must leave the rest of the answer usable.
+type dohComment []string
+
+func (c *dohComment) UnmarshalJSON(b []byte) error {
+	*c = nil
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
+		return nil
+	}
+	switch b[0] {
+	case '"':
+		var one string
+		if err := json.Unmarshal(b, &one); err == nil && one != "" {
+			*c = dohComment{one}
+		}
+	case '[':
+		var many []string
+		if err := json.Unmarshal(b, &many); err == nil {
+			*c = many
+		}
+	}
+	return nil
 }
 
 // RR is a generic resource record result (used for DS, TLSA, etc.).
@@ -56,24 +145,43 @@ type RR struct {
 }
 
 // QueryResult carries DNS answers plus DoH metadata (RFC 4035 AD bit, RCODE).
+// Status is the RCODE. Callers must check Failed before reading an empty RRs as
+// "no record": SERVFAIL and the other failure RCODEs also arrive with no RRs.
 type QueryResult struct {
 	RRs           []RR
 	AD            bool
 	Status        int
 	ADUnavailable bool
+	// Detail is the resolver's own comment on a failed answer, for example an
+	// Extended DNS Error text. Empty on NOERROR and NXDOMAIN.
+	Detail string
+	// NoAlias is set when the answer carried no CNAME. A recursive resolver returns
+	// the alias also when its target has no such record (RFC 2308 §2).
+	NoAlias bool
 }
 
-// DoHClient is JSON-DoH (stdlib only). Multi-URL clients fan out and pick the best answer
-// (measurement parity: one provider flake must not hide records another still serves).
+// Failed reports an RCODE other than NOERROR and NXDOMAIN.
+func (q QueryResult) Failed() bool { return rcodeFailed(q.Status) }
+
+// DoHClient is JSON-DoH (stdlib only). One provider answers a question; the others
+// are asked when it fails or is slow, or when a check wants a second opinion (see
+// package dnsask).
 type DoHClient struct {
 	baseURLs   []string
 	HTTPClient *http.Client
 	// retryCount: extra attempts on transient network/5xx/decode errors (default 0).
 	retryCount int
+	// queryBudget overrides dohQueryBudget when positive (tests).
+	queryBudget time.Duration
+	// hedgeDelay overrides dohHedgeDelay when positive (tests).
+	hedgeDelay time.Duration
+	health     providerHealth
+	// cache holds answers shared between assessments; nil shares nothing.
+	cache *dnsCache
 }
 
 // NewDoHClient returns a client for the named provider(s) (cloudflare, google, quad9).
-// Accepts a comma-separated pool ("cloudflare,google") for parallel fan-out.
+// Accepts a comma-separated pool ("cloudflare,google"), asked in this order.
 // Unknown/empty input falls back to the cloudflare+google pool.
 func NewDoHClient(provider string) *DoHClient {
 	var urls []string
@@ -90,6 +198,7 @@ func NewDoHClient(provider string) *DoHClient {
 	}
 	return &DoHClient{
 		baseURLs: urls,
+		cache:    newDNSCache(),
 		HTTPClient: &http.Client{
 			Timeout: 6 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -98,6 +207,8 @@ func NewDoHClient(provider string) *DoHClient {
 			Transport: &http.Transport{
 				// No Proxy: do not honor HTTP_PROXY (SSRF).
 				Proxy: nil,
+				// Answers are a few hundred bytes; gzip would only cost CPU.
+				DisableCompression: true,
 				DialContext: (&net.Dialer{
 					Timeout:   5 * time.Second,
 					KeepAlive: 30 * time.Second,
@@ -120,10 +231,10 @@ func NewDoHClient(provider string) *DoHClient {
 }
 
 // doOneQueryAttempt performs exactly one DoH GET+JSON request (no retry inside).
-// Returns the decoded response plus the raw JSON body (for trace/observability).
+// Returns the decoded response, plus the raw JSON body when the trace of ctx keeps it.
 func (c *DoHClient) doOneQueryAttempt(ctx context.Context, baseURL, name string, qtype uint16) (*DoHResponse, []byte, error) {
 	qname := strings.TrimSuffix(name, ".")
-	u := baseURL + "?name=" + url.QueryEscape(qname) + "&type=" + fmt.Sprint(qtype)
+	u := baseURL + "?name=" + url.QueryEscape(qname) + "&type=" + strconv.Itoa(int(qtype))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -143,37 +254,31 @@ func (c *DoHClient) doOneQueryAttempt(ctx context.Context, baseURL, name string,
 		return nil, nil, fmt.Errorf("doh status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
+	buf := dohBodies.Get().(*bytes.Buffer)
+	defer func() {
+		if buf.Cap() <= 64<<10 {
+			buf.Reset()
+			dohBodies.Put(buf)
+		}
+	}()
+	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, 2<<20)); err != nil {
 		return nil, nil, fmt.Errorf("doh read: %w", err)
 	}
 	var dr DoHResponse
-	if err := json.Unmarshal(body, &dr); err != nil {
+	if err := json.Unmarshal(buf.Bytes(), &dr); err != nil {
 		return nil, nil, fmt.Errorf("doh decode: %w", err)
 	}
-	return &dr, body, nil
+	dr.size = buf.Len()
+	// The buffer is reused; only a trace with raw bodies keeps a copy.
+	var raw []byte
+	if dnsTraceFrom(ctx).wantsRaw() {
+		raw = bytes.Clone(buf.Bytes())
+	}
+	return &dr, raw, nil
 }
 
-// doQueryProvider executes a DoH request against one provider with retries on transient errors.
-func (c *DoHClient) doQueryProvider(ctx context.Context, baseURL, name string, qtype uint16) (*DoHResponse, []byte, error) {
-	attempts := 1 + c.retryCount
-	var lastErr error
-	for attempt := 0; attempt < attempts; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-time.After(120 * time.Millisecond):
-			case <-ctx.Done():
-				return nil, nil, ctx.Err()
-			}
-		}
-		dr, raw, err := c.doOneQueryAttempt(ctx, baseURL, name, qtype)
-		if err == nil {
-			return dr, raw, nil
-		}
-		lastErr = err
-	}
-	return nil, nil, lastErr
-}
+// dohBodies holds read buffers for DoH answers.
+var dohBodies = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 // providerNameForURL maps a base URL back to its provider name (falls back to the URL).
 func providerNameForURL(base string) string {
@@ -243,147 +348,6 @@ func preferDoHResponse(a, b *DoHResponse, qtype uint16) bool {
 	return betterDoHResponse(a, b)
 }
 
-// doQuery executes a DoH request. A provider pool starts the first URL immediately
-// and hedges the rest after dohHedgeDelay until an RR of the queried type arrives.
-// A CNAME-only answer must not cancel peers that may still hold that type.
-// When the context carries a dnsTraceCollector (see withDNSTrace), started
-// provider outcomes including the raw JSON bodies are recorded for traceability.
-func (c *DoHClient) doQuery(ctx context.Context, name string, qtype uint16) (*DoHResponse, error) {
-	if name == "" {
-		return nil, errors.New("empty name")
-	}
-	if logDNSQueries {
-		log.Printf("[dns] query name=%q type=%d", name, qtype)
-	}
-
-	type outcome struct {
-		idx int
-		dr  *DoHResponse
-		raw []byte
-		err error
-		rtt time.Duration
-	}
-	run := func(i int, base string) outcome {
-		start := time.Now()
-		dr, raw, err := c.doQueryProvider(ctx, base, name, qtype)
-		return outcome{idx: i, dr: dr, raw: raw, err: err, rtt: time.Since(start)}
-	}
-
-	outs := make([]outcome, len(c.baseURLs))
-	if len(c.baseURLs) == 1 {
-		outs[0] = run(0, c.baseURLs[0])
-	} else {
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		run = func(i int, base string) outcome {
-			start := time.Now()
-			dr, raw, err := c.doQueryProvider(ctx, base, name, qtype)
-			return outcome{idx: i, dr: dr, raw: raw, err: err, rtt: time.Since(start)}
-		}
-		ch := make(chan outcome, len(c.baseURLs))
-		startOne := func(i int) {
-			go func() { ch <- run(i, c.baseURLs[i]) }()
-		}
-		startOne(0)
-		started := 1
-		collected := 0
-		hasQType := false
-		hedge := time.NewTimer(dohHedgeDelay)
-		defer hedge.Stop()
-		for collected < started || (!hasQType && started < len(c.baseURLs)) {
-			if collected == started && !hasQType && started < len(c.baseURLs) {
-				startOne(started)
-				started++
-				if started < len(c.baseURLs) {
-					hedge.Reset(dohHedgeDelay)
-				}
-				continue
-			}
-			select {
-			case o := <-ch:
-				collected++
-				outs[o.idx] = o
-				if dohAnswerHasQType(o.dr, qtype) {
-					hasQType = true
-					if o.dr != nil && o.dr.AD {
-						cancel()
-					} else {
-						// Peers already started may still carry AD. Stop new
-						// hedges and cancel the rest after one more delay.
-						if !hedge.Stop() {
-							select {
-							case <-hedge.C:
-							default:
-							}
-						}
-						hedge.Reset(dohHedgeDelay)
-					}
-				}
-			case <-hedge.C:
-				if hasQType {
-					cancel()
-					continue
-				}
-				if started < len(c.baseURLs) {
-					startOne(started)
-					started++
-					if started < len(c.baseURLs) {
-						hedge.Reset(dohHedgeDelay)
-					}
-				}
-			}
-		}
-	}
-
-	bestIdx := -1
-	for i := range outs {
-		if outs[i].dr == nil {
-			continue
-		}
-		if bestIdx == -1 || preferDoHResponse(outs[i].dr, outs[bestIdx].dr, qtype) {
-			bestIdx = i
-		}
-	}
-
-	if trace := dnsTraceFrom(ctx); trace != nil {
-		e := report.DNSQueryTrace{Name: strings.TrimSuffix(name, "."), Type: qtype}
-		for i, o := range outs {
-			if o.dr == nil && o.err == nil {
-				continue
-			}
-			p := report.DNSProviderTrace{
-				Provider: providerNameForURL(c.baseURLs[i]),
-				RTTMs:    o.rtt.Milliseconds(),
-			}
-			if o.err != nil {
-				p.Error = o.err.Error()
-			}
-			if o.dr != nil {
-				p.Status = o.dr.Status
-				p.AD = o.dr.AD
-				p.Answers = len(o.dr.Answer)
-				p.Raw = json.RawMessage(o.raw)
-			}
-			e.Providers = append(e.Providers, p)
-		}
-		if bestIdx >= 0 {
-			e.Chosen = providerNameForURL(c.baseURLs[bestIdx])
-		}
-		trace.record(e)
-	}
-
-	if bestIdx >= 0 {
-		return outs[bestIdx].dr, nil
-	}
-	errs := make([]error, 0, len(outs))
-	for _, o := range outs {
-		if o.err != nil {
-			errs = append(errs, o.err)
-		}
-	}
-	return nil, errors.Join(errs...)
-}
-
 // concatTXTSegments takes the raw "data" value from a DoH TXT answer
 // (which for long records is often multiple quoted character-strings in
 // presentation form, e.g. "v=DKIM1;...part1" "part2...") and returns the
@@ -431,55 +395,41 @@ func concatTXTSegments(data string) string {
 // LookupTXT returns all TXT record strings for the name (type 16).
 // Multi-string TXT records (common for long DKIM/SPF keys) are concatenated
 // into a single contiguous value with no extra characters (RFC compliant).
-// Returns empty slice (no error) when the name exists but has no TXT records.
+// Returns empty slice (no error) when the name exists but has no TXT records
+// and on NXDOMAIN. Any other RCODE is an *RCodeError.
 func (c *DoHClient) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	txts, _, err := c.lookupTXTFollow(ctx, strings.TrimSuffix(name, "."), 0)
+	txts, _, err := c.LookupTXTMeta(ctx, name)
 	return txts, err
 }
 
 // LookupTXTMeta returns TXT RDATA and the DNS RCODE from the DoH response.
 // RCODE: 0=NOERROR, 3=NXDOMAIN, -1 on transport error / unavailable.
-// CNAME chains are followed for the TXT payload; the returned rcode is from the
-// leaf response that produced the final answer (or the NXDOMAIN hop).
+// Any other RCODE is returned together with an *RCodeError.
+// A recursive resolver follows CNAMEs itself, so an answer that carries only the
+// alias means there is no TXT behind it.
 func (c *DoHClient) LookupTXTMeta(ctx context.Context, name string) ([]string, int, error) {
-	return c.lookupTXTFollow(ctx, strings.TrimSuffix(name, "."), 0)
-}
-
-const maxTXTCNAMEDepth = 5
-
-func (c *DoHClient) lookupTXTFollow(ctx context.Context, name string, depth int) ([]string, int, error) {
-	if depth > maxTXTCNAMEDepth {
-		return nil, -1, fmt.Errorf("txt cname depth exceeded")
-	}
+	name = strings.TrimSuffix(name, ".")
 	dr, err := c.doQuery(ctx, name, 16)
 	if err != nil {
 		return nil, -1, err
 	}
-	if dr.Status == 3 { // NXDOMAIN
+	if dr.Status == rcodeNXDomain {
 		return nil, 3, nil
 	}
+	if rcodeFailed(dr.Status) {
+		// SERVFAIL and the like say nothing about the record. An empty list
+		// here would read as "not published".
+		return nil, dr.Status, &RCodeError{Name: name, QType: 16, RCode: dr.Status}
+	}
 	var out []string
-	var cnameTarget string
 	for _, a := range dr.Answer {
-		switch a.Type {
-		case 16:
-			d := concatTXTSegments(a.Data)
-			if d != "" {
+		if a.Type == 16 {
+			if d := concatTXTSegments(a.Data); d != "" {
 				out = append(out, d)
-			}
-		case 5:
-			if cnameTarget == "" {
-				cnameTarget = strings.TrimSuffix(strings.TrimSpace(a.Data), ".")
 			}
 		}
 	}
-	if len(out) > 0 {
-		return out, dr.Status, nil
-	}
-	if cnameTarget != "" && !strings.EqualFold(cnameTarget, name) {
-		return c.lookupTXTFollow(ctx, cnameTarget, depth+1)
-	}
-	return nil, dr.Status, nil
+	return out, dr.Status, nil
 }
 
 // LookupMX returns MX records for the name (type 15).
@@ -534,8 +484,9 @@ func (c *DoHClient) LookupRRWithMeta(ctx context.Context, name string, qtype uin
 	if err != nil {
 		return QueryResult{}, err
 	}
+	noAlias := !dohAnswerHasQType(dr, 5)
 	if dr.Status == 3 {
-		return QueryResult{Status: dr.Status}, nil
+		return QueryResult{Status: dr.Status, NoAlias: noAlias}, nil
 	}
 	var out []RR
 	for _, a := range dr.Answer {
@@ -556,14 +507,22 @@ func (c *DoHClient) LookupRRWithMeta(ctx context.Context, name string, qtype uin
 			TTL:  a.TTL,
 		})
 	}
-	return QueryResult{RRs: out, AD: dr.AD, Status: dr.Status, ADUnavailable: !c.reportsAD()}, nil
+	qr := QueryResult{RRs: out, AD: dr.AD, Status: dr.Status, ADUnavailable: !c.reportsAD(), NoAlias: noAlias}
+	if qr.Failed() {
+		qr.Detail = strings.Join(dr.Comment, "; ")
+	}
+	return qr, nil
 }
 
 // LookupRR performs a generic query and returns raw RR data for the requested type.
 // Useful for DS (43), TLSA (52), DNSKEY, etc.
 // TXT-like data is concatenated for multi-string records.
+// An RCODE other than NOERROR and NXDOMAIN is an *RCodeError.
 func (c *DoHClient) LookupRR(ctx context.Context, name string, qtype uint16) ([]RR, error) {
 	qr, err := c.LookupRRWithMeta(ctx, name, qtype)
+	if err == nil && qr.Failed() {
+		return nil, &RCodeError{Name: strings.TrimSuffix(name, "."), QType: qtype, RCode: qr.Status}
+	}
 	return qr.RRs, err
 }
 
@@ -573,8 +532,11 @@ func (c *DoHClient) LookupNS(ctx context.Context, name string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	if dr.Status == 3 {
+	if dr.Status == rcodeNXDomain {
 		return nil, nil
+	}
+	if rcodeFailed(dr.Status) {
+		return nil, &RCodeError{Name: strings.TrimSuffix(name, "."), QType: 2, RCode: dr.Status}
 	}
 	var out []string
 	for _, a := range dr.Answer {
@@ -709,36 +671,105 @@ func isAllowedDomain(d string) bool {
 
 func IsAllowedDomain(d string) bool { return isAllowedDomain(d) }
 
-// Bulk pre-filter: keep domains with any NS/MX/A/AAAA/TXT signal (fail closed on probe errors).
-func isResolvable(ctx context.Context, domain string) bool {
+// Resolvability is the outcome of the pre-assessment DNS gate probe.
+type Resolvability int
+
+const (
+	// NotFound: every probe gave a definitive negative (NXDOMAIN or NODATA), or the name is malformed.
+	NotFound Resolvability = iota
+	// Resolvable: at least one probe returned an answer.
+	Resolvable
+	// DNSFailure: no answer, but a resolver answered with an RCODE error (SERVFAIL, REFUSED, ...).
+	// The name's DNS is broken; the assessor reports that as an incomplete result.
+	DNSFailure
+	// LookupUnavailable: no answer and no RCODE error, but a transport error or timeout.
+	// Our side or the DoH provider is down, so nothing is known about the name.
+	LookupUnavailable
+)
+
+// resolvableStatus probes NS, MX, A, AAAA and TXT.
+// Precedence: any answer, then any RCODE error, then any transport error, else not found.
+func resolvableStatus(ctx context.Context, domain string) Resolvability {
 	d := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(domain, ".")))
 	if d == "" || !isValidDomainShape(d) {
-		return false
+		return NotFound
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	if ns, err := DefaultClient.LookupNS(pctx, d); err == nil && len(ns) > 0 {
-		return true
+	var rcodeErr, otherErr bool
+	note := func(err error) {
+		if err == nil || errors.Is(err, errMXNXDOMAIN) {
+			return
+		}
+		var rc *RCodeError
+		if errors.As(err, &rc) {
+			rcodeErr = true
+		} else {
+			otherErr = true
+		}
 	}
-	if mx, err := DefaultClient.LookupMX(pctx, d); err == nil && len(mx) > 0 {
-		return true
+
+	// Traced, so that the assessment that follows can reuse the answers: a traced
+	// report needs their trace entries.
+	pctx, _ = withDNSTrace(withDNSMemo(pctx))
+	ns, nsErr := DefaultClient.LookupNS(pctx, d)
+	if nsErr == nil && len(ns) > 0 {
+		return Resolvable
 	}
-	if rrs, err := DefaultClient.LookupRR(pctx, d, 1); err == nil && len(rrs) > 0 {
-		return true
+	note(nsErr)
+	mx, err := DefaultClient.LookupMX(pctx, d)
+	if err == nil && len(mx) > 0 {
+		return Resolvable
 	}
-	if rrs, err := DefaultClient.LookupRR(pctx, d, 28); err == nil && len(rrs) > 0 {
-		return true
+	note(err)
+	// A name that does not exist has no other records either. NS says nothing
+	// about NXDOMAIN by itself, so read its RCODE, both times with a second opinion.
+	if nsErr == nil && errors.Is(err, errMXNXDOMAIN) {
+		sctx := dnsask.WithSecondOpinion(pctx)
+		qr, qerr := DefaultClient.LookupRRWithMeta(sctx, d, 2)
+		if qerr == nil && len(qr.RRs) > 0 {
+			return Resolvable
+		}
+		mx, err = DefaultClient.LookupMX(sctx, d)
+		if err == nil && len(mx) > 0 {
+			return Resolvable
+		}
+		if qerr == nil && qr.Status == rcodeNXDomain && errors.Is(err, errMXNXDOMAIN) {
+			return NotFound
+		}
 	}
-	if txt, err := DefaultClient.LookupTXT(pctx, d); err == nil && len(txt) > 0 {
-		return true
+	for _, qt := range []uint16{1, 28} {
+		rrs, err := DefaultClient.LookupRR(pctx, d, qt)
+		if err == nil && len(rrs) > 0 {
+			return Resolvable
+		}
+		note(err)
 	}
-	return false
+	txt, err := DefaultClient.LookupTXT(pctx, d)
+	if err == nil && len(txt) > 0 {
+		return Resolvable
+	}
+	note(err)
+
+	switch {
+	case rcodeErr:
+		return DNSFailure
+	case otherErr:
+		return LookupUnavailable
+	}
+	return NotFound
 }
 
+// ResolvableStatus classifies a domain for the pre-assessment gate.
+func ResolvableStatus(ctx context.Context, domain string) Resolvability {
+	return resolvableStatus(ctx, domain)
+}
+
+// IsResolvable is true only when a probe returned an answer.
 func IsResolvable(ctx context.Context, domain string) bool {
-	return isResolvable(ctx, domain)
+	return resolvableStatus(ctx, domain) == Resolvable
 }
 
 // SSRF guard ranges for direct HTTPS (MTA-STS policy fetch), not for DoH.
@@ -779,21 +810,33 @@ func (c *DoHClient) resolveHostIPs(ctx context.Context, host string) ([]net.IP, 
 		return nil, errors.New("empty host")
 	}
 	var ips []net.IP
+	var errs []error
 	// A (type 1)
-	if rrs, err := c.LookupRR(ctx, host, 1); err == nil {
-		for _, rr := range rrs {
-			if ip := net.ParseIP(strings.TrimSpace(rr.Data)); ip != nil && ip.To4() != nil {
-				ips = append(ips, ip)
-			}
+	rrs, err := c.LookupRR(ctx, host, 1)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, rr := range rrs {
+		if ip := net.ParseIP(strings.TrimSpace(rr.Data)); ip != nil && ip.To4() != nil {
+			ips = append(ips, ip)
 		}
 	}
-	// AAAA (type 28)
-	if rrs, err := c.LookupRR(ctx, host, 28); err == nil {
+	// Every user takes the first public address, A first. AAAA (type 28) only
+	// matters without a public A.
+	if !hasPublicIP(ips) {
+		rrs, err = c.LookupRR(ctx, host, 28)
+		if err != nil {
+			errs = append(errs, err)
+		}
 		for _, rr := range rrs {
 			if ip := net.ParseIP(strings.TrimSpace(rr.Data)); ip != nil && ip.To4() == nil {
 				ips = append(ips, ip)
 			}
 		}
+	}
+	// No address and a failed lookup is "could not resolve", not "has no address".
+	if len(ips) == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	return ips, nil
 }
@@ -835,7 +878,7 @@ type dnsResolver interface {
 	reportsAD() bool
 }
 
-// Default multi-provider pool (fan-out; best answer wins — Top-1M measurement parity).
+// Default multi-provider pool: the first provider answers, the second one on need.
 var (
 	DefaultClient dnsResolver = NewDoHClient("cloudflare,google")
 

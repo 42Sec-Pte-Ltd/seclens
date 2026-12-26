@@ -17,18 +17,20 @@ import (
 	"seclens/internal/report"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 var (
-	flagConcurrency = flag.Int("concurrency", 10, "Maximum number of domains to assess in parallel")
-	flagFormat      = flag.String("format", "text", "Output format: text, json, jsonl")
-	flagTimeout     = flag.Duration("timeout", 30*time.Second, "Overall timeout per domain")
-	flagResolver    = flag.String("resolver", "cloudflare", "DoH resolver(s): cloudflare, google, quad9 (comma-separated for pool)")
-	flagSMTP        = flag.Bool("smtp", false, "Unused (accepted for compatibility). STARTTLS on port 25 is probed automatically for MTA-STS and DANE.")
-	flagFile        = flag.String("file", "", "Read domains from file (one per line)")
-	flagStdin       = flag.Bool("stdin", false, "Read domains from stdin (one per line)")
-	flagHelp        = flag.Bool("help", false, "Show help")
-	flagVersion     = flag.Bool("version", false, "Show version")
+	flagConcurrency   = flag.Int("concurrency", 10, "Maximum number of domains to assess in parallel")
+	flagFormat        = flag.String("format", "text", "Output format: text, json, jsonl")
+	flagTimeout       = flag.Duration("timeout", 30*time.Second, "Overall timeout per domain")
+	flagResolver      = flag.String("resolver", "cloudflare,google", "DNS resolver: cloudflare, google, quad9 (comma-separated DoH), system, or host:port")
+	flagNoMTASTSFetch = flag.Bool("no-mta-sts-fetch", false, "DNS-only MTA-STS: do not fetch the HTTPS policy; mark it not fetched")
+	flagDNSTrace      = flag.Bool("dns-trace", false, "Include raw DoH responses from the providers asked in the report (dnsTrace field; json/jsonl output)")
+	flagSMTP          = flag.Bool("smtp", false, "Unused (accepted for compatibility). STARTTLS on port 25 is probed automatically for MTA-STS and DANE.")
+	flagFile          = flag.String("file", "", "Read domains from file (one per line)")
+	flagStdin         = flag.Bool("stdin", false, "Read domains from stdin (one per line)")
+	flagHelp          = flag.Bool("help", false, "Show help")
+	flagVersion       = flag.Bool("version", false, "Show version")
 )
 
 func usage() {
@@ -141,9 +143,12 @@ func main() {
 	defer stop()
 
 	opts := assessor.AssessmentOpts{
-		Timeout:  *flagTimeout,
-		DoSMTP:   *flagSMTP,
-		Resolver: *flagResolver,
+		Timeout:       *flagTimeout,
+		DoSMTP:        *flagSMTP,
+		Resolver:      *flagResolver,
+		NoMTASTSFetch: *flagNoMTASTSFetch,
+		TraceDNS:      *flagDNSTrace,
+		TraceDNSRaw:   *flagDNSTrace,
 	}
 
 	filtered := make([]string, 0, len(domains))
@@ -161,7 +166,10 @@ func main() {
 
 	fmtStr := strings.ToLower(*flagFormat)
 	if fmtStr == "jsonl" && len(domains) > 1 {
-		runJSONLStreaming(ctx, domains, opts, *flagConcurrency)
+		if err := runJSONLStreaming(ctx, domains, opts, *flagConcurrency); err != nil {
+			fmt.Fprintf(os.Stderr, "assessment stopped: %v\n", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -194,7 +202,11 @@ func main() {
 	}
 }
 
-func runJSONLStreaming(ctx context.Context, domains []string, opts assessor.AssessmentOpts, concurrency int) {
+// runJSONLStreaming assesses domains with a fixed number of workers and prints each
+// report as one JSON line as soon as it is done. When ctx ends it prints no further
+// domain and returns an error. A report that was cut short would read as a failure of
+// the domain.
+func runJSONLStreaming(ctx context.Context, domains []string, opts assessor.AssessmentOpts, concurrency int) error {
 	if concurrency <= 0 {
 		concurrency = 8
 	}
@@ -209,6 +221,9 @@ func runJSONLStreaming(ctx context.Context, domains []string, opts assessor.Asse
 			defer workWg.Done()
 			for dom := range jobs {
 				rep, err := assessor.Assess(ctx, dom, opts)
+				if ctx.Err() != nil {
+					return
+				}
 				if err != nil {
 					if rep.Domain == "" {
 						rep.Domain = dom
@@ -220,6 +235,7 @@ func runJSONLStreaming(ctx context.Context, domains []string, opts assessor.Asse
 		}()
 	}
 
+	printed := 0
 	var printWg sync.WaitGroup
 	printWg.Add(1)
 	go func() {
@@ -227,15 +243,25 @@ func runJSONLStreaming(ctx context.Context, domains []string, opts assessor.Asse
 		for rep := range results {
 			b, _ := json.Marshal(rep)
 			fmt.Println(string(b))
+			printed++
 		}
 	}()
 
+feed:
 	for _, d := range domains {
-		jobs <- d
+		select {
+		case jobs <- d:
+		case <-ctx.Done():
+			break feed
+		}
 	}
 	close(jobs)
 
 	workWg.Wait()
 	close(results)
 	printWg.Wait()
+	if printed < len(domains) {
+		return fmt.Errorf("%d of %d domains done: %w", printed, len(domains), context.Cause(ctx))
+	}
+	return nil
 }

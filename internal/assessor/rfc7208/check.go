@@ -19,5 +19,12 @@ func Check(ctx context.Context, req Request, deps Deps) report.SPFResult {
 		return report.SPFResult{Present: false, Status: "info", Message: "skipped (input gated)"}
 	}
 	lookups := 0
-	return checkWithRedirects(ctx, deps, domain, 0, &lookups)
+	// A lookup the evaluation never needed must not hold the result.
+	warmCtx, cancel := context.WithCancel(ctx)
+	warm := &prefetcher{ctx: warmCtx}
+	defer func() {
+		cancel()
+		warm.wg.Wait()
+	}()
+	return checkWithRedirects(ctx, deps, domain, 0, &lookups, warm)
 }

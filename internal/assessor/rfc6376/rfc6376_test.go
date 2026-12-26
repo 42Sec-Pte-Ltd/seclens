@@ -189,6 +189,34 @@ func TestDKIMSelectors_CloudflareRoutingPrioritized(t *testing.T) {
 	}
 }
 
+func TestDKIMSelectors_CloudflareHostedEmailWithoutCloudflareMX(t *testing.T) {
+	tests := []struct {
+		name    string
+		mxHosts []string
+	}{
+		{"google MX", []string{"aspmx.l.google.com."}},
+		{"microsoft MX", []string{"example-com.mail.protection.outlook.com."}},
+		{"no MX", nil},
+	}
+	for _, tc := range tests {
+		sels := dkimSelectorsForDomain("example.com", tc.mxHosts)
+		if !containsSelector(sels, "cf-bounce") {
+			t.Fatalf("%s: expected cf-bounce in probes, got %v", tc.name, sels[:min(10, len(sels))])
+		}
+	}
+
+	sels := dkimSelectorsForDomain("example.com", []string{"route1.mx.cloudflare.net."})
+	n := 0
+	for _, s := range sels {
+		if s == "cf-bounce" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("expected cf-bounce exactly once for Cloudflare MX, got %d in %v", n, sels)
+	}
+}
+
 func TestDKIMSelectors_ProtonFromMX(t *testing.T) {
 	mxHosts := []string{"mail.protonmail.ch."}
 	sels := dkimSelectorsForDomain("example.com", mxHosts)

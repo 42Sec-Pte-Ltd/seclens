@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"seclens/internal/assessor/rfc7489"
-	"seclens/internal/assessor/txtselect"
 	"seclens/internal/report"
 )
 
@@ -83,8 +82,8 @@ func lookupOrgDMARC(ctx context.Context, orgDomain string, dns DNS) *report.DMAR
 			Message: fmt.Sprintf("DMARC lookup error: %v", err),
 		}
 	}
-	raw, present, issue := txtselect.SelectSingle(txts, "v=DMARC1",
-		"multiple _dmarc TXT records starting with v=DMARC1", false)
+	// Same selection as the DMARC check: RFC 9989 §4.10 step 2, version case-sensitive.
+	raw, present, issue, _ := rfc7489.SelectRecord(txts)
 	if issue != "" || !present {
 		res := &report.DMARCResult{Present: false, SyntaxOK: false}
 		if issue != "" {

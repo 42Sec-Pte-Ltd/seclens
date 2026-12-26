@@ -3,6 +3,8 @@ package rfc7489
 import (
 	"context"
 	"strings"
+
+	"seclens/internal/assessor/dnsask"
 )
 
 // maxDMARCQueries is the RFC 9989 §4.10 cap, including the assessed name.
@@ -22,6 +24,9 @@ type walkOutcome struct {
 	authorMulti bool
 	authorIssue string
 	lookupErr   error
+	// ignoredAt lists the queried names that publish a TXT which fails the
+	// version rule of RFC 9989 §4.7. Receivers skip such a record and walk on.
+	ignoredAt []string
 }
 
 // discoverPolicy queries _dmarc at the assessed name, then parents, until one policy is selected.
@@ -34,11 +39,18 @@ func discoverPolicy(ctx context.Context, domain string, dns DNS) walkOutcome {
 
 	for queried := 0; name != "" && queried < maxDMARCQueries; queried++ {
 		txts, err := dns.LookupTXT(ctx, DMARCHost(name))
+		// "No record" for the assessed name is not taken from one provider alone.
+		if err == nil && len(txts) == 0 && queried == 0 {
+			txts, err = dns.LookupTXT(dnsask.WithSecondOpinion(ctx), DMARCHost(name))
+		}
 		if err != nil {
 			out.lookupErr = err
 			return out
 		}
-		raw, present, issue := selectDMARCTXT(txts)
+		raw, present, issue, ignored := SelectRecord(txts)
+		if len(ignored) > 0 {
+			out.ignoredAt = append(out.ignoredAt, name)
+		}
 		switch {
 		case issue != "":
 			if name == domain {
@@ -49,7 +61,8 @@ func discoverPolicy(ctx context.Context, domain string, dns DNS) walkOutcome {
 			rec := ParseRecord(raw)
 			item := discoveredPolicy{Domain: name, Raw: raw, Record: rec}
 			if name == domain {
-				return walkOutcome{policy: &item}
+				out.policy = &item
+				return out
 			}
 			item.FromAncestor = true
 			found = append(found, item)
@@ -154,13 +167,8 @@ func rightmostLabels(domain string, n int) string {
 
 // appliedPolicy is the disposition for this name: p on an author record, sp (else p) when inherited, then t=y steps down once.
 func appliedPolicy(rec Record, inherited bool) string {
-	policy := ""
-	if inherited && rec.SubPolicySet {
-		policy = rec.SubPolicy
-	} else if rec.PolicySet {
-		policy = rec.Policy
-	}
-	if rec.T == "y" {
+	_, policy := publishedPolicy(rec, inherited)
+	if testMode(rec) {
 		switch policy {
 		case "reject":
 			return "quarantine"

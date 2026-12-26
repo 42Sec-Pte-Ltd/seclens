@@ -1,11 +1,16 @@
 package rfc8461
 
 import (
+	"bufio"
+	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 
+	"seclens/internal/assessor/smtptls"
 	"seclens/internal/report"
 )
 
@@ -69,5 +74,45 @@ func TestApplyMXTLSWarningsDoNotChangePass(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in %v", want, res.Issues)
 		}
+	}
+}
+
+type mxAddrStub struct{}
+
+func (mxAddrStub) ResolveHostIPs(context.Context, string) ([]net.IP, error) {
+	return []net.IP{net.ParseIP("1.2.3.4")}, nil
+}
+func (mxAddrStub) ValidShape(string) bool          { return true }
+func (mxAddrStub) PublicIPs(ips []net.IP) []net.IP { return ips }
+func (mxAddrStub) IsPrivateOrLocal(net.IP) bool    { return false }
+
+func TestTemporarySTARTTLSRefusalKeepsStatus(t *testing.T) {
+	sess := smtptls.NewSession(smtptls.Deps{
+		DNS:     mxAddrStub{},
+		Gate:    mxAddrStub{},
+		IPGuard: mxAddrStub{},
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer server.Close()
+				br := bufio.NewReader(server)
+				fmt.Fprint(server, "220 mx.example.com ESMTP\r\n")
+				_, _ = br.ReadString('\n')
+				fmt.Fprint(server, "250 STARTTLS\r\n")
+				_, _ = br.ReadString('\n')
+				fmt.Fprint(server, "454 4.3.0 Try again later\r\n")
+				_, _ = br.ReadString('\n') // QUIT
+			}()
+			return client, nil
+		},
+	})
+	res := &report.MTASTSResult{Mode: "enforce", PolicyFetched: true, MXPatterns: []string{"mx.example.com"}, Status: "pass", Message: "kept"}
+	considerMXTLS(context.Background(), res, Deps{Session: sess}, []string{"mx.example.com"})
+
+	if res.Status != "pass" || res.Message != "kept" {
+		t.Fatalf("status=%s message=%q", res.Status, res.Message)
+	}
+	if res.MXTLS == nil || res.MXTLS.Verified || res.MXTLS.Note != mxTLSNoteUnreachable {
+		t.Fatalf("mxtls=%+v", res.MXTLS)
 	}
 }

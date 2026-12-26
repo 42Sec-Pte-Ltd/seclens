@@ -68,19 +68,39 @@
       "want": { "status": "warn", "policy": "quarantine", "syntax_ok": true }
     },
     {
-      "name": "missing p= syntax fail",
+      "name": "missing p= with a valid rua is p=none (RFC 9989 4.10.1)",
       "input": "v=DMARC1; rua=mailto:dmarc@example.com",
+      "want": { "status": "warn", "policy": "none", "syntax_ok": true }
+    },
+    {
+      "name": "missing p= without rua has no usable policy",
+      "input": "v=DMARC1; adkim=s",
       "want": { "status": "fail", "syntax_ok": false }
     },
     {
-      "name": "pct out of range",
-      "input": "v=DMARC1; p=reject; pct=150",
+      "name": "pct out of range is ignored (tag removed in RFC 9989)",
+      "input": "v=DMARC1; p=reject; pct=150; rua=mailto:a@b.com",
+      "want": { "status": "pass", "policy": "reject", "syntax_ok": true }
+    },
+    {
+      "name": "ri=0 is ignored (tag removed in RFC 9989)",
+      "input": "v=DMARC1; p=reject; ri=0; rua=mailto:a@b.com",
+      "want": { "status": "pass", "policy": "reject", "syntax_ok": true }
+    },
+    {
+      "name": "version value is case-sensitive (RFC 9989 4.7)",
+      "input": "v=dmarc1; p=reject; rua=mailto:a@b.com",
       "want": { "status": "fail", "syntax_ok": false }
     },
     {
-      "name": "case insensitive version",
-      "input": "V=dmarc1; p=reject; rua=mailto:a@b.com",
-      "want": { "status": "pass", "syntax_ok": true }
+      "name": "whitespace around equals and an upper-case tag name are valid",
+      "input": "V = DMARC1 ; p = reject ; rua = mailto:a@b.com",
+      "want": { "status": "pass", "policy": "reject", "syntax_ok": true }
+    },
+    {
+      "name": "v must be the first tag",
+      "input": "p=reject; v=DMARC1; rua=mailto:a@b.com",
+      "want": { "status": "fail", "syntax_ok": false }
     },
     {
       "name": "fo and ri tags valid",
@@ -88,9 +108,9 @@
       "want": { "status": "pass", "syntax_ok": true }
     },
     {
-      "name": "invalid fo tag syntax fail",
-      "input": "v=DMARC1; p=reject; fo=badoption",
-      "want": { "status": "fail", "syntax_ok": false }
+      "name": "invalid fo is discarded for the default (RFC 9989 4.8)",
+      "input": "v=DMARC1; p=reject; rua=mailto:a@b.com; fo=badoption",
+      "want": { "status": "warn", "policy": "reject", "syntax_ok": true }
     }
   ],
   "rfc6376": [

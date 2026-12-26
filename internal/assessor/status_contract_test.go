@@ -11,7 +11,7 @@ import (
 	"seclens/internal/report"
 )
 
-// statusContractCases document that result.Status is the UI badge source of truth.
+// statusContractCases document that result.Status is the verdict a caller should display.
 // Decorative fields (Policy, Mode, DSPresent, SyntaxOK, DNSSECValidated, etc.) may
 // differ from Status by design (e.g. MTA-STS enforce mode but warn when MX coverage fails).
 var statusContractCases = []struct {
@@ -341,7 +341,7 @@ func TestStatusContract_ProtocolCoverage(t *testing.T) {
 	}
 }
 
-// TestAssessorStatusFields documents that parsers set Status from policy logic, not ad-hoc UI fields.
+// TestAssessorStatusFields documents that parsers set Status from policy logic, not from decorative fields.
 func TestAssessorStatusFields(t *testing.T) {
 	spf := rfc7208.AnalyzeRecord("v=spf1 include:_spf.google.com ~all", statusContractSPFGate{})
 	if spf.Status != "warn" {
@@ -371,15 +371,24 @@ func TestAssessorStatusFields(t *testing.T) {
 		t.Errorf("DMARC reject without rua: earned=%d max=%d want %d/%d (policy-only scoring)", earned, max, MaxPointsDMARC, MaxPointsDMARC)
 	}
 
+	// RFC 9989 §4.10.1: no p= with a valid rua is handled as p=none.
 	dmarcNoP := rfc7489.AnalyzeRaw("v=DMARC1; rua=mailto:dmarc@example.com", false)
-	if dmarcNoP.Status != "fail" {
-		t.Errorf("DMARC missing p=: status=%s want=fail", dmarcNoP.Status)
+	if dmarcNoP.Status != "warn" {
+		t.Errorf("DMARC missing p= with rua: status=%s want=warn", dmarcNoP.Status)
 	}
-	if dmarcNoP.Policy != "" {
-		t.Errorf("DMARC missing p=: policy=%q want empty (not none)", dmarcNoP.Policy)
+	if dmarcNoP.Policy != "none" {
+		t.Errorf("DMARC missing p= with rua: policy=%q want none", dmarcNoP.Policy)
 	}
-	if dmarcNoP.SyntaxOK {
-		t.Error("DMARC missing p=: SyntaxOK want false")
+	if !dmarcNoP.SyntaxOK {
+		t.Error("DMARC missing p= with rua: SyntaxOK want true (the record applies as p=none)")
+	}
+	if earned, _ := scoreDMARC(&dmarcNoP); earned != 0 {
+		t.Errorf("DMARC missing p= with rua: earned=%d want 0", earned)
+	}
+	// Without a valid rua receivers apply no DMARC processing.
+	dmarcNoPNoRUA := rfc7489.AnalyzeRaw("v=DMARC1", false)
+	if dmarcNoPNoRUA.Status != "fail" || dmarcNoPNoRUA.Policy != "" || dmarcNoPNoRUA.SyntaxOK {
+		t.Errorf("DMARC missing p= without rua: status=%s policy=%q SyntaxOK=%v", dmarcNoPNoRUA.Status, dmarcNoPNoRUA.Policy, dmarcNoPNoRUA.SyntaxOK)
 	}
 
 	dnssec := &report.DNSSECResult{DSPresent: true, DNSKEYPresent: false, SyntaxOK: true, TLDSupported: true}
@@ -414,6 +423,8 @@ func TestAssessorStatusFields(t *testing.T) {
 
 type statusContractSPFGate struct{}
 
-func (statusContractSPFGate) ValidShape(domain string) bool           { return IsValidDomainShape(domain) }
-func (statusContractSPFGate) Allowed(domain string) bool              { return IsAllowedDomain(domain) }
-func (statusContractSPFGate) ValidMechanismDomain(domain string) bool { return IsValidSPFMechanismDomain(domain) }
+func (statusContractSPFGate) ValidShape(domain string) bool { return IsValidDomainShape(domain) }
+func (statusContractSPFGate) Allowed(domain string) bool    { return IsAllowedDomain(domain) }
+func (statusContractSPFGate) ValidMechanismDomain(domain string) bool {
+	return IsValidSPFMechanismDomain(domain)
+}

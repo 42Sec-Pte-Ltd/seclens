@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	"seclens/internal/assessor/dnsask"
 	"seclens/internal/report"
 )
 
@@ -17,7 +19,7 @@ type Request struct {
 
 // maxConcurrentSelectorLookups caps simultaneous DoH selector lookups per domain check,
 // independent of how many selectors are probed in total (amplification guard).
-const maxConcurrentSelectorLookups = 20
+const maxConcurrentSelectorLookups = 40
 
 // Check discovers DKIM selectors and parses key records per RFC 6376.
 func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
@@ -36,70 +38,71 @@ func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
 		DomainKeySubtree: SubtreeUnknown,
 	}
 
-	uniqueSelectors := dkimSelectorsForDomain(domain, req.MXHosts)
-	res.SelectorsProbed = len(uniqueSelectors)
-
-	wildcardDetected, canaryRcode, canaryHasDKIM := ProbeWildcardMeta(ctx, deps, domain)
+	first, second := dkimSelectorStages(domain, req.MXHosts)
+	asked := first
+	probes, wildcardDetected, canaryRcode, canaryHasDKIM := probeSelectors(ctx, deps, domain, first, true)
 	res.WildcardDetected = wildcardDetected
 
-	bareName := "_domainkey." + strings.TrimSuffix(domain, ".")
-	bareTXT, bareRcode, bareErr := deps.DNS.LookupTXTMeta(ctx, bareName)
-	if bareErr != nil {
-		bareRcode = -1
-		bareTXT = nil
+	// The rare selectors cannot change the score once one key scores.
+	if !wildcardDetected && !anyKeyScores(asked, probes) {
+		more, _, _, _ := probeSelectors(ctx, deps, domain, second, false)
+		asked, probes = append(asked, second...), append(probes, more...)
 	}
-	res.DomainKeySubtree = ClassifyDomainKeySubtree(SubtreeInput{
-		WildcardDetected: wildcardDetected,
-		BareRcode:        bareRcode,
-		BareTXT:          bareTXT,
-		CanaryRcode:      canaryRcode,
-		CanaryHasDKIM:    canaryHasDKIM,
-	})
+	res.SelectorsProbed = len(asked)
 
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, maxConcurrentSelectorLookups)
-
-	for _, sel := range uniqueSelectors {
-		wg.Add(1)
-		go func(selector string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			name := selector + "._domainkey." + strings.TrimSuffix(domain, ".")
-			txts, err := deps.DNS.LookupTXT(ctx, name)
-			if err == nil && len(txts) > 0 {
-				for _, t := range txts {
-					if IsDKIMTXTRecord(t) {
-						mu.Lock()
-						res.SelectorsFound = append(res.SelectorsFound, selector)
-						res.RawRecords[selector] = t
-						parsed := ParseDKIMRecord(t)
-						state := ClassifyKeyState(parsed)
-						bits := 0
-						if parsed.KeyType == "rsa" || parsed.KeyType == "" {
-							if n, ok := RSAPublicKeyBits(parsed.PublicKey); ok {
-								bits = n
-							}
-						}
-						res.Keys = append(res.Keys, report.DKIMKeyRecord{
-							Selector: selector,
-							Version:  parsed.Version,
-							KeyType:  parsed.KeyType,
-							Bits:     bits,
-							Revoked:  state == KeyStateRevoked,
-							TestKey:  state == KeyStateTest,
-							SyntaxOK: parsed.SyntaxOK && state != KeyStateInvalid,
-							Raw:      t,
-						})
-						mu.Unlock()
-						return
-					}
-				}
-			}
-		}(sel)
+	lookupsFailed := 0
+	found := false
+	for _, p := range probes {
+		if p.failed {
+			lookupsFailed++
+		}
+		found = found || p.record != ""
 	}
-	wg.Wait()
+	// No key: a selector of this mail setup may be known to one provider only. This
+	// runs last: it rarely finds one, so a hit of the rare selectors saves it.
+	if !found && !wildcardDetected {
+		secondOpinionOnPriority(ctx, deps, domain, first[:prioritySelectors(domain, req.MXHosts)], probes)
+	}
+	for i, p := range probes {
+		if p.record != "" {
+			key := keyRecord(asked[i], p.record)
+			res.SelectorsFound = append(res.SelectorsFound, key.Selector)
+			res.RawRecords[key.Selector] = p.record
+			res.Keys = append(res.Keys, key)
+		}
+	}
+
+	// The bare name says something only when no selector was found.
+	if len(res.SelectorsFound) == 0 && !wildcardDetected {
+		bareName := "_domainkey." + strings.TrimSuffix(domain, ".")
+		bareTXT, bareRcode, bareErr := deps.DNS.LookupTXTMeta(ctx, bareName)
+		if bareErr != nil {
+			bareRcode = -1
+			bareTXT = nil
+		}
+		res.DomainKeySubtree = ClassifyDomainKeySubtree(SubtreeInput{
+			WildcardDetected: wildcardDetected,
+			BareRcode:        bareRcode,
+			BareTXT:          bareTXT,
+			CanaryRcode:      canaryRcode,
+			CanaryHasDKIM:    canaryHasDKIM,
+		})
+	}
+	res.SelectorLookupsFailed = lookupsFailed
+
+	// No key and no usable answers is not "no key published". The probe counts as
+	// cut short when the context ended or most selector lookups failed.
+	if len(res.SelectorsFound) == 0 && !wildcardDetected &&
+		lookupsFailed > 0 && (ctx.Err() != nil || lookupsFailed*2 > len(asked)) {
+		res.Unmeasured = true
+		res.Status = report.CheckStatusUnmeasured
+		res.Message = "DKIM could not be measured (DNS lookup failed)"
+		res.Issues = append(res.Issues, fmt.Sprintf("%d of %d selector lookups got no DNS answer; those selectors were not checked", lookupsFailed, len(asked)))
+		return res
+	}
+	if lookupsFailed > 0 {
+		res.Issues = append(res.Issues, fmt.Sprintf("%d of %d selector lookups got no DNS answer; those selectors were not checked", lookupsFailed, len(asked)))
+	}
 
 	if wildcardDetected {
 		res.SelectorsFound = []string{}
@@ -158,4 +161,114 @@ func Check(ctx context.Context, req Request, deps Deps) report.DKIMResult {
 		}
 	}
 	return res
+}
+
+// selectorProbe is the outcome of one selector lookup.
+type selectorProbe struct {
+	record   string // the DKIM record, "" when none was found
+	answered bool
+	failed   bool
+}
+
+func probeSelector(ctx context.Context, deps Deps, domain, selector string) selectorProbe {
+	txts, err := deps.DNS.LookupTXT(ctx, selector+"._domainkey."+strings.TrimSuffix(domain, "."))
+	if err != nil {
+		return selectorProbe{failed: true}
+	}
+	for _, t := range txts {
+		if IsDKIMTXTRecord(t) {
+			return selectorProbe{record: t, answered: true}
+		}
+	}
+	return selectorProbe{answered: true}
+}
+
+// probeSelectors looks up the selectors with one worker pool, with canary after
+// the wildcard canary. A wildcard stops further selector lookups: their results
+// would be thrown away. The probes keep the order of selectors.
+func probeSelectors(ctx context.Context, deps Deps, domain string, selectors []string, canary bool) (probes []selectorProbe, wildcard bool, canaryRcode int, canaryHasDKIM bool) {
+	probes = make([]selectorProbe, len(selectors))
+	items := len(selectors)
+	offset := 0
+	if canary {
+		items, offset = items+1, 1
+	}
+	var next atomic.Int64
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	for range min(maxConcurrentSelectorLookups, items) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				item := int(next.Add(1)) - 1
+				switch {
+				case item >= items:
+					return
+				case item < offset:
+					wildcard, canaryRcode, canaryHasDKIM = ProbeWildcardMeta(ctx, deps, domain)
+					if wildcard {
+						stop.Store(true)
+					}
+				default:
+					probes[item-offset] = probeSelector(ctx, deps, domain, selectors[item-offset])
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return probes, wildcard, canaryRcode, canaryHasDKIM
+}
+
+func anyKeyScores(selectors []string, probes []selectorProbe) bool {
+	for i, p := range probes {
+		if p.record != "" && KeyScores(keyRecord(selectors[i], p.record)) {
+			return true
+		}
+	}
+	return false
+}
+
+// secondOpinionOnPriority asks the answered selectors in priority once more,
+// with the providers that have not answered them.
+func secondOpinionOnPriority(ctx context.Context, deps Deps, domain string, priority []string, probes []selectorProbe) {
+	ctx = dnsask.WithSecondOpinion(ctx)
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxConcurrentSelectorLookups)
+	for i, selector := range priority {
+		if !probes[i].answered {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if p := probeSelector(ctx, deps, domain, selector); p.record != "" {
+				probes[i] = p
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func keyRecord(selector, record string) report.DKIMKeyRecord {
+	parsed := ParseDKIMRecord(record)
+	state := ClassifyKeyState(parsed)
+	bits := 0
+	if parsed.KeyType == "rsa" || parsed.KeyType == "" {
+		if n, ok := RSAPublicKeyBits(parsed.PublicKey); ok {
+			bits = n
+		}
+	}
+	return report.DKIMKeyRecord{
+		Selector: selector,
+		Version:  parsed.Version,
+		KeyType:  parsed.KeyType,
+		Bits:     bits,
+		Revoked:  state == KeyStateRevoked,
+		TestKey:  state == KeyStateTest,
+		SyntaxOK: parsed.SyntaxOK && state != KeyStateInvalid,
+		Raw:      record,
+	}
 }

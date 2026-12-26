@@ -14,9 +14,15 @@ func TestSelectDMARCTXT(t *testing.T) {
 	}{
 		{name: "none", txts: nil},
 		{name: "single valid", txts: []string{"v=DMARC1; p=reject;"}, wantPres: true},
-		{name: "case insensitive", txts: []string{"V=dmarc1; p=none"}, wantPres: true},
+		{name: "version value is case-sensitive", txts: []string{"v=dmarc1; p=none"}, wantPres: false},
+		{name: "tag name is not case-sensitive", txts: []string{"V=DMARC1; p=none"}, wantPres: true},
+		{name: "whitespace around equals", txts: []string{"v = DMARC1 ; p=none"}, wantPres: true},
+		{name: "version alone", txts: []string{"v=DMARC1"}, wantPres: true},
+		{name: "another version", txts: []string{"v=DMARC10; p=none"}, wantPres: false},
+		{name: "missing separator after version", txts: []string{"v=DMARC1 p=reject"}, wantPres: false},
 		{name: "must start with version", txts: []string{"prefix v=DMARC1; p=reject"}, wantPres: false},
-		{name: "multiple valid", txts: []string{"v=DMARC1; p=reject", "v=DMARC1; p=none"}, wantIssue: "exactly one"},
+		{name: "multiple valid", txts: []string{"v=DMARC1; p=reject", "v=DMARC1; p=none"}, wantIssue: "discard all"},
+		{name: "near miss does not count as a second record", txts: []string{"v=dmarc1; p=none", "v=DMARC1; p=reject"}, wantPres: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -39,32 +45,35 @@ func TestParseRecordFirstWins(t *testing.T) {
 	}
 }
 
+// RFC 9989 §4.10.1: no valid p. With a valid rua receivers act as if p=none was
+// published. Without one they apply no DMARC processing.
 func TestValidateTagsMissingP(t *testing.T) {
-	rec := ParseRecord("v=DMARC1; rua=mailto:dmarc@example.com")
-	ok, issues := ValidateTags(rec)
-	if ok {
-		t.Fatal("expected syntax failure without p=")
+	withRUA := Validate(ParseRecord("v=DMARC1; rua=mailto:dmarc@example.com"))
+	if !withRUA.Usable() || !withRUA.ReportOnly || withRUA.PolicyUsable {
+		t.Fatalf("with rua: %+v", withRUA)
 	}
-	if len(issues) == 0 || !strings.Contains(issues[0], "p=") {
-		t.Fatalf("issues=%v want missing p=", issues)
+	if len(withRUA.Issues) != 1 || !strings.Contains(withRUA.Issues[0], "no p= tag") || !strings.Contains(withRUA.Issues[0], "p=none") {
+		t.Fatalf("issues=%v", withRUA.Issues)
+	}
+	for _, raw := range []string{"v=DMARC1", "v=DMARC1; rua=dmarc@example.com", "v=DMARC1; ruf=mailto:f@example.com"} {
+		v := Validate(ParseRecord(raw))
+		if v.Usable() || v.ReportOnly {
+			t.Fatalf("%q: no valid rua, so no DMARC processing: %+v", raw, v)
+		}
+		if len(v.Issues) != 1 || !strings.Contains(v.Issues[0], "no DMARC processing") {
+			t.Fatalf("%q: issues=%v", raw, v.Issues)
+		}
 	}
 }
 
+// RFC 9989 Appendix C.5.2 removed pct. Its value cannot invalidate the record.
 func TestValidateTagsPctRange(t *testing.T) {
-	rec := ParseRecord("v=DMARC1; p=reject; pct=150")
-	ok, issues := ValidateTags(rec)
-	if ok {
-		t.Fatal("expected pct out of range to fail syntax")
+	v := Validate(ParseRecord("v=DMARC1; p=reject; pct=150"))
+	if !v.Usable() || len(v.Issues) != 0 {
+		t.Fatalf("pct=150 must not invalidate the record: %+v", v)
 	}
-	found := false
-	for _, iss := range issues {
-		if strings.Contains(iss, "pct=150") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("issues=%v want pct range", issues)
+	if len(v.Notes) != 1 || !strings.Contains(v.Notes[0], "pct=150 is ignored") {
+		t.Fatalf("notes=%v", v.Notes)
 	}
 }
 
@@ -111,8 +120,16 @@ func TestAnalyzeRaw(t *testing.T) {
 			wantIssues: 1,
 		},
 		{
-			name:       "missing required p=",
+			name:       "missing p= with a valid rua is p=none",
 			raw:        "v=DMARC1; rua=mailto:dmarc@example.com",
+			wantStatus: "warn",
+			wantPolicy: "none",
+			wantSyntax: true,
+			wantIssues: 2,
+		},
+		{
+			name:       "missing p= without rua has no usable policy",
+			raw:        "v=DMARC1; adkim=s",
 			wantStatus: "fail",
 			wantPolicy: "",
 			wantSyntax: false,
@@ -160,11 +177,19 @@ func TestAnalyzeRaw(t *testing.T) {
 		},
 		{
 			name:       "fo and ri present",
-			raw:        "v=DMARC1; p=reject; rua=mailto:dmarc@example.com; fo=0:1:d:s; ri=3600",
+			raw:        "v=DMARC1; p=reject; rua=mailto:dmarc@example.com; fo=1:d:s; ri=3600",
 			wantStatus: "pass",
 			wantPolicy: "reject",
 			wantSyntax: true,
 			wantIssues: 0,
+		},
+		{
+			name:       "fo with both 0 and 1 is discarded, the policy still applies",
+			raw:        "v=DMARC1; p=reject; rua=mailto:dmarc@example.com; fo=0:1:d:s",
+			wantStatus: "warn",
+			wantPolicy: "reject",
+			wantSyntax: true,
+			wantIssues: 1,
 		},
 	}
 

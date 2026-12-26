@@ -31,7 +31,7 @@ func ProfileFromMXs(mxs []report.MXRecord) string {
 	}
 }
 
-// IsNullMXProfile reports whether the domain uses the null_mx scoring/UI profile
+// IsNullMXProfile reports whether the domain uses the null_mx scoring profile
 // (RFC 7505 null MX declared, not empty No MX).
 func IsNullMXProfile(r report.Report) bool {
 	return effectiveProfile(r) == ProfileNullMX

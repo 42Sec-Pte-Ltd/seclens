@@ -83,7 +83,7 @@ func parentZoneCandidates(domain string) []string {
 // zoneDNSSECCache memoizes per-zone (e.g. "com") DNSSEC support for the lifetime of the process,
 // keyed by the DNS client instance. Only definitive Yes/No results are stored — never transport
 // errors or SERVFAIL. Caching errors previously made the first rate-limit against "com" poison
-// every subsequent domain under that TLD for the whole process (silent corpus-wide false
+// every subsequent domain under that TLD for the whole process (silent false
 // "TLD does not support DNSSEC").
 //
 // TLD DNSSEC support changes on the order of years, so caching definitive answers is safe and

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"seclens/internal/assessor/dnsask"
 	"seclens/internal/report"
 )
 
@@ -29,6 +30,8 @@ func newTestPoolClient(urls ...string) *DoHClient {
 
 const txtAnswerBody = `{"Status":0,"AD":false,"Answer":[{"name":"example.com","type":16,"TTL":300,"data":"\"v=spf1 -all\""}]}`
 
+// An empty answer is final. Only a check that asks for a second opinion reaches
+// the other provider, and then the record it holds wins.
 func TestDoQueryPoolPrefersAnswersOverEmpty(t *testing.T) {
 	empty := newFakeDoH(t, `{"Status":0,"AD":false}`, http.StatusOK)
 	defer empty.Close()
@@ -36,7 +39,10 @@ func TestDoQueryPoolPrefersAnswersOverEmpty(t *testing.T) {
 	defer full.Close()
 
 	c := newTestPoolClient(empty.URL, full.URL)
-	txts, err := c.LookupTXT(context.Background(), "example.com")
+	if txts, err := c.LookupTXT(context.Background(), "example.com"); err != nil || len(txts) != 0 {
+		t.Fatalf("first answer: txts=%v err=%v", txts, err)
+	}
+	txts, err := c.LookupTXT(dnsask.WithSecondOpinion(context.Background()), "example.com")
 	if err != nil {
 		t.Fatalf("LookupTXT: %v", err)
 	}
@@ -158,8 +164,10 @@ func TestBetterDoHResponseRanking(t *testing.T) {
 	}
 }
 
+// The trace holds every provider that was asked: here the SERVFAIL of the first
+// one and the answer of the second.
 func TestDNSTraceRecordsAllProviders(t *testing.T) {
-	empty := newFakeDoH(t, `{"Status":0,"AD":false}`, http.StatusOK)
+	empty := newFakeDoH(t, `{"Status":2,"AD":false}`, http.StatusOK)
 	defer empty.Close()
 	full := newFakeDoH(t, txtAnswerBody, http.StatusOK)
 	defer full.Close()

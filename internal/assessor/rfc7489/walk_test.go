@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"seclens/internal/assessor/dnsask"
 	"seclens/internal/assessor/testutil"
 	"seclens/internal/report"
 )
@@ -14,10 +15,16 @@ type queryDNS struct {
 	txt   map[string][]string
 	errAt map[string]error
 	got   []string
+	// seconded are the names asked again with a second opinion.
+	seconded []string
 }
 
-func (q *queryDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
-	q.got = append(q.got, name)
+func (q *queryDNS) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	if dnsask.SecondOpinion(ctx) {
+		q.seconded = append(q.seconded, name)
+	} else {
+		q.got = append(q.got, name)
+	}
 	if q.errAt != nil {
 		if err, ok := q.errAt[name]; ok {
 			return nil, err
@@ -47,6 +54,10 @@ func TestDiscoverPolicyQueries(t *testing.T) {
 	}
 	if strings.Join(dns.got, ",") != strings.Join(want, ",") {
 		t.Fatalf("queries=%v", dns.got)
+	}
+	// Only the assessed name without any TXT is asked from the other provider too.
+	if strings.Join(dns.seconded, ",") != want[0] {
+		t.Fatalf("second opinions=%v", dns.seconded)
 	}
 	if out.policy != nil {
 		t.Fatal("expected no policy")
@@ -193,8 +204,8 @@ func TestCheckLookupErrorAbortsWalk(t *testing.T) {
 		"_dmarc.example.com": errors.New("timeout"),
 	}}
 	res := Check(context.Background(), Request{Domain: "mail.example.com"}, Deps{DNS: dns, Gate: testutil.AllowGate{}})
-	if res.Status != "fail" || !strings.Contains(res.Message, "lookup error") {
-		t.Fatalf("%+v", res)
+	if res.Status != report.CheckStatusUnmeasured || !res.Unmeasured || !strings.Contains(res.Message, "could not be measured") {
+		t.Fatalf("a failed lookup must be Unmeasured, not a missing record: %+v", res)
 	}
 	if len(dns.got) != 2 {
 		t.Fatalf("queries=%v", dns.got)

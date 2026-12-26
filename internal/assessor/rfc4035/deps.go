@@ -18,6 +18,15 @@ type QueryResult struct {
 	// ADUnavailable is set when the resolver cannot report the AD bit
 	// (system resolver or a plain host:port stub). A missing AD bit is then n/a.
 	ADUnavailable bool
+	// Detail is the resolver's own comment on a failed answer, for example an
+	// Extended DNS Error text. Empty on NOERROR and NXDOMAIN.
+	Detail string
+}
+
+// failed reports an RCODE other than NOERROR and NXDOMAIN: the answer says
+// nothing about whether the record exists.
+func (q QueryResult) failed() bool {
+	return q.Status != rcodeNOERROR && q.Status != rcodeNXDOMAIN
 }
 
 // DNS performs DNS lookups for RFC 4035 DNSSEC chain checks.

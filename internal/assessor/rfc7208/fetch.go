@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"seclens/internal/assessor/dnsask"
 )
 
 // selectSPFTXT returns the unique v=spf1 TXT record from apex TXT answers.
@@ -25,8 +27,13 @@ func selectSPFTXT(txts []string) (raw string, err error) {
 	return "", nil
 }
 
-func fetchSPF(ctx context.Context, deps Deps, domain string) (string, error) {
+// fetchSPF reads the record at domain. apex marks the assessed domain itself: an
+// answer with no TXT at all is then asked from the other provider too.
+func fetchSPF(ctx context.Context, deps Deps, domain string, apex bool) (string, error) {
 	txts, err := deps.DNS.LookupTXT(ctx, domain)
+	if err == nil && len(txts) == 0 && apex {
+		txts, err = deps.DNS.LookupTXT(dnsask.WithSecondOpinion(ctx), domain)
+	}
 	if err != nil {
 		return "", err
 	}

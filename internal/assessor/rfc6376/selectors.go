@@ -6,33 +6,43 @@ import (
 	"time"
 )
 
-// Common DKIM selectors seen in the wild (expand as needed).
+// Common DKIM selectors seen in the wild (expand as needed). They are always asked.
 var commonDKIMSelectors = []string{
 	// Generic / common
 	"default", "dkim", "dkim1", "dkim2", "selector1", "selector2",
 	"s1", "s2", "s1024", "k1", "k2", "k3", "mail", "email", "smtp", "sig", "sig1",
-	"key", "key1", "admin", "163", "sm", "topd",
+	"key", "key1", "sm",
 	// Year-based (custom setups)
-	"2023", "2024", "2025", "2026",
+	"2025", "2026",
 	// Google / Microsoft
-	"google", "office365", "o365", "ms", "protection", "onmicrosoft",
+	"google", "ms",
+	// Cloudflare hosted email (Email Service): fixed selector, independent of the apex MX
+	"cf-bounce",
 	// Transactional ESPs
-	"sendgrid", "mandrill", "mailgun", "amazonses", "ses", "aws",
-	"postmark", "sparkpost", "mailchimp", "mandrillapp", "klaviyo",
-	"sendinblue", "brevo", "brevo1", "brevo2", "smtpapi", "mesmtp", "mte1", "mte2",
-	"mailjet", "elasticemail", "sendpulse", "getresponse", "aweber",
-	"hubspot", "hs1", "hs2", "pardot", "marketo", "eloqua", "exacttarget", "sfmc",
-	"constantcontact", "ctct1", "ctct2", "zendesk1", "zendesk2",
+	"mandrill", "mailgun", "ses",
+	"mailchimp", "mandrillapp",
+	"brevo1", "brevo2", "smtpapi", "mte1", "mte2",
+	"mailjet",
+	"hs1", "hs2", "pardot",
+	"ctct1", "ctct2", "zendesk1", "zendesk2",
 	"everlytickey1", "everlytickey2", "pdk1", "pdk2",
 	// Mailbox providers
-	"zoho", "protonmail", "protonmail2", "protonmail3", "pm",
-	"spacemail", "litesrv", "zmail", "mxvault", "afrihost",
-	"exmail", "fm1", "fm2", "fm3", "km1", "km2",
-	// Asia-Pacific providers
-	"alibaba", "alimail", "aliyun", "baidu", "tencent", "qq", "netease", "sina", "sohu",
-	"naver", "daum", "kakao", "rakuten",
+	"protonmail", "protonmail2", "protonmail3", "pm",
+	"spacemail", "litesrv", "zmail",
+	"fm1", "fm2", "fm3", "km1", "km2",
 	// Security / hosting / misc
-	"prod", "mta", "mx", "mimecast", "proofpoint", "barracuda", "forcepoint", "symantec", "trendmicro",
+	"prod", "mta", "mx", "proofpoint",
+}
+
+// rareDKIMSelectors had no or hardly any hit in a sample of 486 mail domains. They
+// are asked only when the other selectors show no key that scores. A selector that
+// an MX rule names is asked with the first ones all the same.
+var rareDKIMSelectors = []string{
+	"admin", "163", "topd", "2023", "2024", "office365", "o365", "protection", "onmicrosoft", "sendgrid",
+	"amazonses", "aws", "postmark", "sparkpost", "klaviyo", "sendinblue", "brevo", "mesmtp", "elasticemail", "sendpulse",
+	"getresponse", "aweber", "hubspot", "marketo", "eloqua", "exacttarget", "sfmc", "constantcontact", "zoho", "mxvault",
+	"afrihost", "exmail", "alibaba", "alimail", "aliyun", "baidu", "tencent", "qq", "netease", "sina",
+	"sohu", "naver", "daum", "kakao", "rakuten", "mimecast", "barracuda", "forcepoint", "symantec", "trendmicro",
 }
 
 // dkimProviderRule maps MX host patterns to provider-specific DKIM selectors.
@@ -171,39 +181,67 @@ func sparkpostYearDKIMSelectors() []string {
 }
 
 // MaxSelectors caps distinct selector probes for untrusted domains (amplification guard).
-// Sized to cover the full commonDKIMSelectors list (112 entries) plus known-domain/MX-derived
+// Sized to cover commonDKIMSelectors and rareDKIMSelectors plus known-domain/MX-derived
 // provider selectors and the SLD-derived guess, with headroom.
 const MaxSelectors = 200
 
-// dkimSelectorsForDomain builds the capped, deduplicated selector probe list.
-// Provider/MX-derived selectors are prioritized so they are not dropped by MaxSelectors.
-func dkimSelectorsForDomain(domain string, mxHosts []string) []string {
+// dkimSelectorStages builds the capped, deduplicated selector probe lists. first is
+// always asked: the known-domain and MX-derived selectors, the common ones and the
+// guess from the domain's own name. second is what is left of the rare ones.
+// Provider/MX-derived selectors lead, so they are not dropped by MaxSelectors.
+func dkimSelectorStages(domain string, mxHosts []string) (first, second []string) {
 	key := strings.ToLower(strings.TrimSuffix(domain, "."))
-	var selectorsToCheck []string
-	if known, ok := dkimKnownDomainSelectors[key]; ok {
-		selectorsToCheck = append(selectorsToCheck, known...)
-	}
-	selectorsToCheck = append(selectorsToCheck, dkimSelectorsFromMX(mxHosts)...)
-	selectorsToCheck = append(selectorsToCheck, commonDKIMSelectors...)
+	lead := append(append([]string{}, dkimKnownDomainSelectors[key]...), dkimSelectorsFromMX(mxHosts)...)
 
+	rare := make(map[string]bool, len(rareDKIMSelectors))
+	for _, s := range rareDKIMSelectors {
+		rare[s] = true
+	}
+	var guess string
 	if parts := strings.Split(strings.TrimSuffix(domain, "."), "."); len(parts) >= 2 {
-		sld := parts[len(parts)-2]
-		if len(sld) > 2 {
-			selectorsToCheck = append(selectorsToCheck, sld)
+		if sld := parts[len(parts)-2]; len(sld) > 2 {
+			guess = sld
 		}
 	}
 
 	seen := make(map[string]bool)
-	uniqueSelectors := []string{}
-	for _, s := range selectorsToCheck {
-		if !seen[s] {
-			seen[s] = true
-			uniqueSelectors = append(uniqueSelectors, s)
+	add := func(list []string, s string) []string {
+		if s == "" || seen[s] || len(seen) >= MaxSelectors {
+			return list
+		}
+		seen[s] = true
+		return append(list, s)
+	}
+	for _, s := range lead {
+		first = add(first, s)
+	}
+	for _, s := range commonDKIMSelectors {
+		if !rare[s] {
+			first = add(first, s)
 		}
 	}
-
-	if len(uniqueSelectors) > MaxSelectors {
-		uniqueSelectors = uniqueSelectors[:MaxSelectors]
+	first = add(first, guess)
+	for _, s := range rareDKIMSelectors {
+		second = add(second, s)
 	}
-	return uniqueSelectors
+	return first, second
+}
+
+// dkimSelectorsForDomain is every selector of both stages, in probe order.
+func dkimSelectorsForDomain(domain string, mxHosts []string) []string {
+	first, second := dkimSelectorStages(domain, mxHosts)
+	return append(first, second...)
+}
+
+// prioritySelectors is how many entries of the first stage come before the
+// common list: the known-domain and MX-derived selectors.
+func prioritySelectors(domain string, mxHosts []string) int {
+	seen := make(map[string]bool)
+	for _, s := range dkimKnownDomainSelectors[strings.ToLower(strings.TrimSuffix(domain, "."))] {
+		seen[s] = true
+	}
+	for _, s := range dkimSelectorsFromMX(mxHosts) {
+		seen[s] = true
+	}
+	return min(len(seen), MaxSelectors)
 }

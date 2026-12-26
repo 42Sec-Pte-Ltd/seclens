@@ -72,8 +72,15 @@ func TestCheck_Matrix(t *testing.T) {
 			name:          "DNS lookup error",
 			domain:        matrixDomain,
 			dnsErr:        true,
-			wantStatus:    "fail",
+			wantStatus:    report.CheckStatusUnmeasured,
+			wantPresent:   boolPtr(false),
 			issueContains: "DNS lookup failed",
+			check: func(t *testing.T, res report.SPFResult) {
+				t.Helper()
+				if !res.Unmeasured {
+					t.Fatalf("a failed lookup must be Unmeasured, not a missing record: %+v", res)
+				}
+			},
 		},
 		{
 			name:          "multiple v=spf1 TXT records",
@@ -90,9 +97,12 @@ func TestCheck_Matrix(t *testing.T) {
 			wantStatus: "pass",
 		},
 		{
-			name:          "softfail ~all warn",
-			domain:        matrixDomain,
-			dns:           testutil.MockTXT{matrixDomain: {"v=spf1 include:_spf.google.com ~all"}},
+			name:   "softfail ~all warn",
+			domain: matrixDomain,
+			dns: testutil.MockTXT{
+				matrixDomain:      {"v=spf1 include:_spf.google.com ~all"},
+				"_spf.google.com": {"v=spf1 ip4:192.0.2.0/24 ~all"},
+			},
 			wantStatus:    "warn",
 			issueContains: "~all",
 		},
@@ -136,18 +146,37 @@ func TestCheck_Matrix(t *testing.T) {
 			},
 		},
 		{
-			name:          "nested lookup 11 warn",
-			domain:        matrixDomain,
-			dns:           linearIncludeChain(matrixDomain, 11),
-			wantStatus:    "warn",
-			issueContains: "too many DNS lookups",
+			name:       "nested lookup 10 stays inside the limit",
+			domain:     matrixDomain,
+			dns:        linearIncludeChain(matrixDomain, 10),
+			wantStatus: "pass",
+			check: func(t *testing.T, res report.SPFResult) {
+				t.Helper()
+				if res.PermError || res.LookupCount != 10 {
+					t.Fatalf("PermError=%v LookupCount=%d", res.PermError, res.LookupCount)
+				}
+			},
 		},
 		{
-			name:          "nested lookup 15 warn",
+			name:          "nested lookup 11 fail",
+			domain:        matrixDomain,
+			dns:           linearIncludeChain(matrixDomain, 11),
+			wantStatus:    "fail",
+			wantMessage:   "SPF evaluation ends in PermError (RFC 7208)",
+			issueContains: "too many DNS lookups (11 > 10)",
+			check: func(t *testing.T, res report.SPFResult) {
+				t.Helper()
+				if !res.PermError {
+					t.Fatal("11 DNS-querying terms must set PermError (RFC 7208 §4.6.4)")
+				}
+			},
+		},
+		{
+			name:          "nested lookup 15 fail",
 			domain:        matrixDomain,
 			dns:           linearIncludeChain(matrixDomain, 15),
-			wantStatus:    "warn",
-			issueContains: "too many DNS lookups",
+			wantStatus:    "fail",
+			issueContains: "too many DNS lookups (15 > 10)",
 		},
 		{
 			name:          "nested lookup 21 fail",

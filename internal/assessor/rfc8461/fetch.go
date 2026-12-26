@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"seclens/internal/assessor/smtptls"
 )
 
 func strictHTTPClient(timeout time.Duration, transport http.RoundTripper) *http.Client {
@@ -116,6 +118,8 @@ func fetchPolicy(ctx context.Context, deps Deps, domain string) (policyFetchResu
 	req.Header.Set("User-Agent", "seclens/0.1 (+https://github.com/42Sec-Pte-Ltd/seclens; email-security-assessor)")
 
 	client := strictHTTPClient(8*time.Second, policyTransport(deps, policyDomain))
+	// The transport serves this one request.
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return policyFetchResult{}, fmt.Errorf("policy https fetch: %w", err)
@@ -125,6 +129,9 @@ func fetchPolicy(ctx context.Context, deps Deps, domain string) (policyFetchResu
 	result := policyFetchResult{
 		contentType: resp.Header.Get("Content-Type"),
 		statusCode:  resp.StatusCode,
+	}
+	if resp.TLS != nil {
+		result.keyExchange = smtptls.KeyExchangeObserved(*resp.TLS)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return result, fmt.Errorf("policy http status %d (must be 200)", resp.StatusCode)

@@ -22,24 +22,21 @@ const maxLookupTerms = 10
 // chains within the existing depth cap are not falsely rejected.
 const maxSPFDNSLookups = 30
 
+// enforceLookupLimit applies RFC 7208 §4.6.4 to the whole record tree: more than
+// 10 DNS-querying terms is a PermError. The record-local note is replaced by the
+// tree total so the report names one count.
 func enforceLookupLimit(res *report.SPFResult) {
-	if res.LookupCount <= maxLookupTerms {
+	if res.Unmeasured || res.LookupCount <= maxLookupTerms {
 		return
 	}
-	already := false
+	kept := res.Issues[:0]
 	for _, iss := range res.Issues {
-		if strings.Contains(iss, "too many DNS lookups") {
-			already = true
-			break
+		if strings.HasPrefix(iss, "too many DNS lookups (") {
+			continue
 		}
+		kept = append(kept, iss)
 	}
-	if !already {
-		res.Issues = append(res.Issues, fmt.Sprintf("too many DNS lookups (%d > 10) — PermError per RFC 7208 §4.6.4", res.LookupCount))
-	}
-	// Prod parity: nested include chains may exceed 10 while still being operational; warn until safety cap.
-	if res.LookupCount > maxRedirectDepth {
-		res.Status = "fail"
-	} else if res.Status != "fail" {
-		res.Status = "warn"
-	}
+	res.Issues = append(kept, fmt.Sprintf("too many DNS lookups (%d > %d) — PermError per RFC 7208 §4.6.4", res.LookupCount, maxLookupTerms))
+	res.PermError = true
+	res.Status = "fail"
 }

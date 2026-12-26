@@ -17,9 +17,12 @@ const (
 
 // Report is the top-level result for one domain.
 type Report struct {
-	Domain          string
-	Generated       time.Time
-	IsMailEnabled   bool
+	Domain        string
+	Generated     time.Time
+	IsMailEnabled bool
+	// MXLookupFailed is true when the MX lookup failed for a reason other than
+	// NXDOMAIN. IsMailEnabled is then false only because nothing was learned.
+	MXLookupFailed  bool   `json:"mxLookupFailed,omitempty"`
 	HasNullMX       bool   // RFC 7505: MX set contains a null MX RR (0 .); not equivalent to "no mail"
 	Profile         string // "mail" | "null_mx" | "no_mx"
 	NullMXCompliant bool   // true when no-mail profile fully hardened (score 100)
@@ -37,36 +40,39 @@ type Report struct {
 	DNSSEC *DNSSECResult
 	// BIMI is informational. ComputeScore and ComputeApplicableMax ignore it.
 	BIMI *BIMIResult `json:"BIMI,omitempty"`
+	// PostQuantum is informational. It reports the TLS key exchange group the
+	// probes already run negotiated. Scoring, status and band ignore it.
+	PostQuantum *PostQuantumResult `json:"PostQuantum,omitempty"`
 
 	Errors []string
-	Score  int // 0-100 rough. Omitted from JSON when Status is nxdomain.
+	Score  int // 0-100 rough. Omitted from JSON when the report is unscored (see Unscored).
 
 	// Band is Excellent, Good, Fair, or Poor from the public grade thresholds.
 	// Empty when the name is not assessable.
 	Band string `json:"band,omitempty"`
 
-	// Status is set only when the domain cannot be assessed.
-	// "nxdomain" means the name does not exist. Score and band are then absent.
+	// Status is set only when the report carries no score.
+	// "nxdomain" means the name does not exist.
+	// "incomplete" means at least one scored check could not be measured
+	// (DNS failure or timeout). Score and band are absent in both cases.
 	Status string `json:"status,omitempty"`
 	// Message is the short reason for Status, for example "not assessable".
 	Message    string    `json:"message,omitempty"`
 	MessageRef *CopyRef  `json:"messageRef,omitempty"`
 	ErrorRefs  []CopyRef `json:"errorRefs,omitempty"`
 
-	// Listing selects public surface lifetime.
-	// ListingCorpus: durable corpus entry.
-	// ListingEphemeral: short-lived public assessment entry.
-	
+	// Listing is for callers that store reports: ListingCorpus (or empty) marks a
+	// report to keep, ListingEphemeral one that expires. The assessor does not set it.
 	Listing string `json:"listing,omitempty"`
 
-	// DNSTrace records every DoH query of this assessment with the raw JSON answers
-	// from all providers (multi-provider fan-out) and which provider's response was
-	// chosen. Stored inside the report, so it is persisted/cached exactly as long as
-	// the assessment result itself.
+	// DNSTrace records every DoH query of this assessment: the providers asked and
+	// which provider's response was used, with the raw JSON answers when those were
+	// requested. It is part of the report, so it is kept exactly as long as the
+	// assessment result itself.
 	DNSTrace []DNSQueryTrace `json:"dnsTrace,omitempty"`
 
-	// Optional request metadata for embedders (e.g. multi-tenant frontends).
-	
+	// Optional request metadata for callers that embed the library. The assessor does
+	// not set it.
 	RequestedByIP string     `json:"requestedByIP,omitempty"`
 	RequestedAt   *time.Time `json:"requestedAt,omitempty"`
 }
@@ -77,13 +83,15 @@ type MXRecord struct {
 	Host string
 }
 
-// DNSQueryTrace records one DNS query fan-out: the responses of all DoH providers
-// and which provider's response won the best-result selection.
+// DNSQueryTrace records one DNS query: the outcomes of the DoH providers that were
+// asked and which provider's response was used.
 type DNSQueryTrace struct {
 	Name      string             `json:"name"`
 	Type      uint16             `json:"type"`
 	Chosen    string             `json:"chosen,omitempty"`
 	Providers []DNSProviderTrace `json:"providers"`
+	// Cached marks an answer that an earlier lookup of this process already got.
+	Cached bool `json:"cached,omitempty"`
 }
 
 // DNSProviderTrace is one provider's outcome for a traced query.
@@ -114,10 +122,16 @@ func (r Report) PrintText(w io.Writer) {
 		fmt.Fprintln(w)
 		return
 	}
-	if r.Band != "" {
-		fmt.Fprintf(w, "Generated: %s | Mail enabled: %v | Score: %d | Band: %s\n\n", r.Generated.Format(time.RFC3339), r.IsMailEnabled, r.Score, r.Band)
+	mail := fmt.Sprint(r.IsMailEnabled)
+	if r.MXLookupFailed {
+		mail = "unknown (MX lookup failed)"
+	}
+	if r.Status == StatusIncomplete {
+		fmt.Fprintf(w, "Generated: %s | Mail enabled: %s | Not scored: assessment incomplete\n\n", r.Generated.Format(time.RFC3339), mail)
+	} else if r.Band != "" {
+		fmt.Fprintf(w, "Generated: %s | Mail enabled: %s | Score: %d | Band: %s\n\n", r.Generated.Format(time.RFC3339), mail, r.Score, r.Band)
 	} else {
-		fmt.Fprintf(w, "Generated: %s | Mail enabled: %v\n\n", r.Generated.Format(time.RFC3339), r.IsMailEnabled)
+		fmt.Fprintf(w, "Generated: %s | Mail enabled: %s\n\n", r.Generated.Format(time.RFC3339), mail)
 	}
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
@@ -154,6 +168,21 @@ func (r Report) PrintText(w io.Writer) {
 	}
 
 	_ = tw.Flush()
+
+	if pq := r.PostQuantum; pq != nil {
+		fmt.Fprintln(w, "\nPost-quantum (informational, not scored)")
+		fmt.Fprintf(w, "  Status: %s\n", pq.Status)
+		if pq.Message != "" {
+			fmt.Fprintf(w, "  Summary: %s\n", pq.Message)
+		}
+		for _, h := range pq.Hosts {
+			if h.Checked {
+				fmt.Fprintf(w, "  %s (%s): %s\n", h.Host, h.Role, h.KeyExchange)
+			} else {
+				fmt.Fprintf(w, "  %s (%s): not checked\n", h.Host, h.Role)
+			}
+		}
+	}
 
 	if r.BIMI != nil {
 		fmt.Fprintln(w, "\nBIMI (informational, not scored)")
@@ -221,6 +250,17 @@ const (
 	// StatusNXDOMAIN is Report.Status when the name does not exist.
 	StatusNXDOMAIN = "nxdomain"
 
+	// StatusIncomplete is Report.Status when a scored check could not be measured.
+	// The checks that did complete stay on the report. There is no score and no band.
+	StatusIncomplete = "incomplete"
+
+	// MessageIncomplete is Report.Message for StatusIncomplete.
+	MessageIncomplete = "assessment incomplete"
+
+	// CheckStatusUnmeasured is the Status of a check whose lookups failed or timed out.
+	// It is neither a finding nor a missing record.
+	CheckStatusUnmeasured = "error"
+
 	// Policy fetch outcomes on MTASTSResult.PolicyFetch.
 	PolicyFetchFetched    = "fetched"
 	PolicyFetchFailed     = "failed"
@@ -247,11 +287,17 @@ func Band(score int) string {
 	}
 }
 
-// MarshalJSON omits Score and ApplicableMax for a name that does not exist.
+// Unscored reports a report that carries no score and no band:
+// the name does not exist, or a scored check could not be measured.
+func (r Report) Unscored() bool {
+	return r.Status == StatusNXDOMAIN || r.Profile == StatusNXDOMAIN || r.Status == StatusIncomplete
+}
+
+// MarshalJSON omits Score, ApplicableMax, and band on an unscored report.
 // A zero score would otherwise be read as a failed assessment.
 func (r Report) MarshalJSON() ([]byte, error) {
 	type alias Report
-	if r.Status != StatusNXDOMAIN && r.Profile != StatusNXDOMAIN {
+	if !r.Unscored() {
 		return json.Marshal(alias(r))
 	}
 	raw, err := json.Marshal(alias(r))
@@ -276,8 +322,10 @@ func statusLabel(status string) string {
 		return "[PASS]"
 	case "warn":
 		return "[WARN]"
-	case "fail", "error":
+	case "fail":
 		return "[FAIL]"
+	case CheckStatusUnmeasured:
+		return "[N/A ]"
 	default:
 		return "[INFO]"
 	}
@@ -290,7 +338,7 @@ func (r Report) ToJSON() []byte {
 }
 
 // The following result types are defined here (moved from assessor package)
-// to avoid import cycles (report is used by assessor and CLI).
+// to avoid import cycles (report is used by assessor and its callers).
 // They are re-exported for convenience via the report package.
 
 // SPFResult holds the analyzed SPF posture for a domain.
@@ -308,11 +356,18 @@ type SPFResult struct {
 	IncludedRaws         map[string]string
 	RedirectDepth        int // number of redirect hops followed in this chain (used for <20 safety leniency on scoring + >10 recommendation)
 	EffectiveLookupCount int // the LookupCount of the final effective/leaf policy (target after its includes); used to award full lookup bonus for valid redirect chains <20 without penalizing the delegation hops themselves
-	Issues               []string
-	Status               string // "pass", "warn", "fail", "info"
-	Message              string
-	MessageRef           *CopyRef  `json:"messageRef,omitempty"`
-	IssueRefs            []CopyRef `json:"issueRefs,omitempty"`
+	// PermError is set when evaluating the record tree ends in an RFC 7208 PermError
+	// that is not a syntax error: more than 10 DNS-querying terms (§4.6.4), or an
+	// include/redirect target that publishes no SPF record (§5.2, §6.1).
+	PermError bool `json:"permError,omitempty"`
+	// Unmeasured is set when the SPF lookup itself failed (DNS error or timeout).
+	// Present is then false without meaning "no record".
+	Unmeasured bool `json:"unmeasured,omitempty"`
+	Issues     []string
+	Status     string // "pass", "warn", "fail", "info", "error" (unmeasured)
+	Message    string
+	MessageRef *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs  []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (SPF=20)
@@ -349,12 +404,14 @@ type DMARCResult struct {
 	ASPF         string
 	FO           string // fo= failure reporting options (when explicitly set)
 	RI           int    // ri= reporting interval seconds (when explicitly set)
-	SyntaxOK     bool   // true when v=DMARC1 and required tags pass RFC 7489 §6.3 syntax
-	Issues       []string
-	Status       string
-	Message      string
-	MessageRef   *CopyRef  `json:"messageRef,omitempty"`
-	IssueRefs    []CopyRef `json:"issueRefs,omitempty"`
+	SyntaxOK     bool   // true when receivers apply the record: v=DMARC1 first, and a usable policy or the p=none fallback (RFC 9989 §4.7, §4.10.1)
+	// Unmeasured is set when a _dmarc lookup failed (DNS error or timeout).
+	Unmeasured bool `json:"unmeasured,omitempty"`
+	Issues     []string
+	Status     string
+	Message    string
+	MessageRef *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs  []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DMARC=25)
@@ -387,6 +444,11 @@ type DKIMResult struct {
 	// DomainKeySubtree is evidence-only: "present" | "absent" | "unknown".
 	// Classified via bare _domainkey + canary RCODEs; never awards score points alone.
 	DomainKeySubtree string
+	// SelectorLookupsFailed counts selector probes that got no usable DNS answer.
+	SelectorLookupsFailed int `json:"selectorLookupsFailed,omitempty"`
+	// Unmeasured is set when no key was found and the probe was cut short or
+	// most selector lookups failed, so "no key found" would not be a measurement.
+	Unmeasured bool `json:"unmeasured,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DKIM=10)
@@ -410,14 +472,18 @@ type MTASTSResult struct {
 	MXTLS *MXTLSResult `json:"MXTLS,omitempty"`
 	// PolicyFetch is "fetched", "failed", or "not fetched".
 	// Empty when MTA-STS is not advertised, so there is nothing to fetch.
-	PolicyFetch       string `json:"policyFetch,omitempty"`
+	PolicyFetch string `json:"policyFetch,omitempty"`
+	// PolicyKeyExchange is the TLS group negotiated with the mta-sts.<domain> policy host.
+	PolicyKeyExchange string `json:"policyKeyExchange,omitempty"`
 	RecommendedPolicy string // RFC 8461 Appendix A style policy body for deployment
 	RecommendedDNSTXT string // paired _mta-sts TXT recommendation (id= only in DNS)
-	Issues            []string
-	Status            string
-	Message           string
-	MessageRef        *CopyRef  `json:"messageRef,omitempty"`
-	IssueRefs         []CopyRef `json:"issueRefs,omitempty"`
+	// Unmeasured is set when the _mta-sts TXT lookup failed (DNS error or timeout).
+	Unmeasured bool `json:"unmeasured,omitempty"`
+	Issues     []string
+	Status     string
+	Message    string
+	MessageRef *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs  []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (MTA-STS=15)
@@ -483,6 +549,8 @@ type MXTLSHost struct {
 	EHLOMatch       string   `json:"EHLOMatch,omitempty"`
 	PTRNames        []string `json:"PTRNames,omitempty"`
 	PTRMatch        string   `json:"PTRMatch,omitempty"`
+	// KeyExchange is the TLS group negotiated by the main probe (TLS 1.2 or 1.3), e.g. X25519MLKEM768.
+	KeyExchange string `json:"KeyExchange,omitempty"`
 }
 
 // DANEHost is the live STARTTLS observation for one MX that publishes TLSA.
@@ -497,6 +565,7 @@ type DANEHost struct {
 	SelfSigned      string `json:"SelfSigned,omitempty"`
 	ExpiringSoon    bool   `json:"ExpiringSoon,omitempty"`
 	DaysUntilExpiry *int   `json:"DaysUntilExpiry,omitempty"`
+	KeyExchange     string `json:"KeyExchange,omitempty"`
 }
 
 // NullMXResult captures null MX posture for the null_mx profile.
@@ -526,11 +595,22 @@ type DNSSECResult struct {
 	// InsecureOnly is true when DS is present and every syntax-ok DS is ECC-GOST or GOST R 34.11-94.
 	InsecureOnly bool
 	TLDSupported bool // false when parent TLD does not publish DS/DNSKEY
-	Issues       []string
-	Status       string
-	Message      string
-	MessageRef   *CopyRef  `json:"messageRef,omitempty"`
-	IssueRefs    []CopyRef `json:"issueRefs,omitempty"`
+	// ZoneApex is the enclosing signed zone when the assessed name is not a zone
+	// apex itself. DSRecords, DSPresent, and DNSKEYPresent then describe that zone
+	// and the AD bit was observed on the assessed name. Empty for a zone apex.
+	ZoneApex string `json:"zoneApex,omitempty"`
+	// ValidationFailed is set when a DS record is published and the resolvers
+	// answer SERVFAIL for the zone's own data: validating resolvers cannot use the zone.
+	ValidationFailed bool `json:"validationFailed,omitempty"`
+	// ResolverDetail is the resolver's own comment on that SERVFAIL, when it sent one.
+	ResolverDetail string `json:"resolverDetail,omitempty"`
+	// Unmeasured is set when the DS lookup failed (DNS error or timeout).
+	Unmeasured bool `json:"unmeasured,omitempty"`
+	Issues     []string
+	Status     string
+	Message    string
+	MessageRef *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs  []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (DNSSEC=10 mail / 15 null_mx)
@@ -559,14 +639,29 @@ type TLSARecord struct {
 
 // DANEResult ...
 type DANEResult struct {
-	AdvertisedFor   []string
-	Records         map[string][]string     // host -> raw TLSA RDATA strings (for detail)
-	ParsedRecords   map[string][]TLSARecord // host -> parsed TLSA records
-	MXCovered       bool                    // all MX hosts have valid TLSA
-	SyntaxOK        bool                    // every published TLSA record parses cleanly
-	DNSSECValidated bool                    // post-enrich: DS+DNSKEY+resolver AD observed (not a live cert match)
+	AdvertisedFor []string
+	Records       map[string][]string     // host -> raw TLSA RDATA strings (for detail)
+	ParsedRecords map[string][]TLSARecord // host -> parsed TLSA records
+	MXCovered     bool                    // all MX hosts have valid TLSA
+	SyntaxOK      bool                    // every published TLSA record parses cleanly
+	// DNSSECValidated is set after the DNSSEC check: the mail domain is validated
+	// (DS+DNSKEY+resolver AD, so its MX RRset is secure) and, when TLSAADChecked,
+	// every advertised TLSA answer was validated too. It is not a live cert match.
+	DNSSECValidated bool
+	// SecureFor lists the MX hosts whose TLSA answer the resolver validated (AD bit).
+	// DANE applies to these hosts only (RFC 7672 §2.2).
+	SecureFor []string `json:"secureFor,omitempty"`
+	// TLSAADChecked is set when the resolver reported the AD bit for every TLSA
+	// answer. Without it (a report from before this field, or a resolver that does
+	// not report AD) the mail domain's DNSSEC status stands in for the TLSA records.
+	TLSAADChecked bool `json:"tlsaADChecked,omitempty"`
 	// Hosts is the live port-25 observation. Nil when the assessor did not evaluate TLSA against a certificate.
-	Hosts      []DANEHost `json:"Hosts,omitempty"`
+	Hosts []DANEHost `json:"Hosts,omitempty"`
+	// LookupFailedFor lists MX hosts whose TLSA lookup got no usable DNS answer.
+	LookupFailedFor []string `json:"lookupFailedFor,omitempty"`
+	// Unmeasured is set when a TLSA lookup failed for a host whose zone is signed,
+	// or the check was cut short, so TLSA presence is not known.
+	Unmeasured bool `json:"unmeasured,omitempty"`
 	Issues     []string
 	Status     string
 	Message    string
@@ -580,6 +675,8 @@ type DANEResult struct {
 // LiveBreaksDelivery is true when DNSSEC-validated TLSA was published and a
 // reached MX either presented no matching DANE-EE or DANE-TA certificate or
 // offered no STARTTLS. PKIX usages and unreachable hosts do not count.
+// It needs DNSSECValidated: with an unvalidated MX RRset or TLSA answer, no
+// sender is required to apply the TLSA records (RFC 7672 §2.2, §2.2.1).
 func (d *DANEResult) LiveBreaksDelivery() bool {
 	if d == nil || !d.DNSSECValidated {
 		return false
@@ -601,11 +698,13 @@ type TLSRPTResult struct {
 	SyntaxOK          bool   // v=TLSRPTv1; record selected per RFC 8460 §3.1
 	RUAPresent        bool   // at least one rua= value parsed
 	RecommendedDNSTXT string // recommended _smtp._tls TXT for deployment
-	Issues            []string
-	Status            string
-	Message           string
-	MessageRef        *CopyRef  `json:"messageRef,omitempty"`
-	IssueRefs         []CopyRef `json:"issueRefs,omitempty"`
+	// Unmeasured is set when the _smtp._tls TXT lookup failed (DNS error or timeout).
+	Unmeasured bool `json:"unmeasured,omitempty"`
+	Issues     []string
+	Status     string
+	Message    string
+	MessageRef *CopyRef  `json:"messageRef,omitempty"`
+	IssueRefs  []CopyRef `json:"issueRefs,omitempty"`
 
 	EarnedPoints int // per-check score contribution (0–MaxPoints)
 	MaxPoints    int // maximum points for this check (TLS-RPT=10)
@@ -629,6 +728,41 @@ type BIMIResult struct {
 	Findings    []string
 	MessageRef  *CopyRef  `json:"messageRef,omitempty"`
 	FindingRefs []CopyRef `json:"findingRefs,omitempty"`
+}
+
+// Post-quantum statuses.
+const (
+	PQStatusHybrid     = "hybrid"
+	PQStatusPartial    = "partial"
+	PQStatusClassical  = "classical"
+	PQStatusNotChecked = "not_checked"
+
+	PQRoleMX     = "mx"
+	PQRoleMTASTS = "mta-sts"
+)
+
+// PostQuantumResult is the informational key exchange observation. It has no point fields.
+// It states the group negotiated between this scanner and each host, nothing more.
+type PostQuantumResult struct {
+	Status     string
+	Message    string
+	MessageRef *CopyRef `json:"messageRef,omitempty"`
+	Hosts      []PostQuantumHost
+}
+
+// PostQuantumHost is the key exchange observed for one probed host.
+// KeyExchange is empty and Checked false when no TLS session was observed.
+type PostQuantumHost struct {
+	Host        string
+	Role        string // PQRoleMX or PQRoleMTASTS
+	KeyExchange string `json:"KeyExchange,omitempty"`
+	Hybrid      bool
+	Checked     bool
+}
+
+// KeyExchangeIsPostQuantum reports whether a group name from the TLS registry is an ML-KEM group.
+func KeyExchangeIsPostQuantum(name string) bool {
+	return strings.Contains(name, "MLKEM")
 }
 
 // BIMILogo is a size-capped fetch of the l= document plus SVG Tiny PS hints.

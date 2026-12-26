@@ -3,6 +3,7 @@ package assessor
 import (
 	"context"
 	"net"
+	"sync"
 	"time"
 
 	"seclens/internal/assessor/rfc7672"
@@ -43,24 +44,62 @@ func checkMTASTSSession(ctx context.Context, domain string, mxHosts []string, sk
 	return rfc8461.Check(ctx, rfc8461.Request{Domain: domain, MXHosts: mxHosts, SkipPolicyFetch: skipFetch}, deps)
 }
 
-func applyDANELive(ctx context.Context, r *report.Report, sess *smtptls.Session) {
-	if r == nil || r.DANE == nil || sess == nil || len(r.DANE.AdvertisedFor) == 0 {
+// liveProbes are the running port-25 probes of the live DANE step.
+type liveProbes struct {
+	observed []int // indexes into DANE.AdvertisedFor that get an observation
+	wg       sync.WaitGroup
+}
+
+// startDANEProbes chooses the TLSA hosts to observe and dials those that the
+// session does not know yet, together: a blocked or dead host costs the whole step
+// one dial timeout, not one per host. It returns nil when there is nothing to
+// observe. It must run after MTA-STS, whose hosts do not count against the cap,
+// and at most once per assessment.
+func startDANEProbes(ctx context.Context, dane *report.DANEResult, sess *smtptls.Session) *liveProbes {
+	if dane == nil || sess == nil || dane.Unmeasured || len(dane.AdvertisedFor) == 0 {
+		return nil
+	}
+	p := &liveProbes{}
+	dialing := map[string]bool{}
+	for i, name := range dane.AdvertisedFor {
+		key := smtptls.HostKey(name)
+		if _, ok := sess.Cached(name); !ok && !dialing[key] {
+			if len(dialing) >= maxExtraDANEProbes {
+				continue
+			}
+			dialing[key] = true
+			p.wg.Add(1)
+			go func() {
+				defer p.wg.Done()
+				sess.Probe(ctx, name)
+			}()
+		}
+		p.observed = append(p.observed, i)
+	}
+	return p
+}
+
+// applyDANELive folds the observed MX hosts into the DANE result. probes are the
+// ones started earlier; nil starts them here.
+func applyDANELive(ctx context.Context, r *report.Report, sess *smtptls.Session, probes *liveProbes) {
+	if r == nil || r.DANE == nil {
 		return
 	}
-	extra := 0
-	hosts := make([]rfc7672.LiveMX, 0, len(r.DANE.AdvertisedFor))
-	for _, name := range r.DANE.AdvertisedFor {
-		if obs, ok := sess.Cached(name); ok {
-			hosts = append(hosts, rfc7672.LiveMX{Name: name, Probed: true, Rec: obs.Host, Certs: obs.Certs})
-			continue
-		}
-		if extra >= maxExtraDANEProbes {
-			hosts = append(hosts, rfc7672.LiveMX{Name: name})
-			continue
-		}
-		obs := sess.Probe(ctx, name)
-		extra++
-		hosts = append(hosts, rfc7672.LiveMX{Name: name, Probed: true, Rec: obs.Host, Certs: obs.Certs})
+	if probes == nil {
+		probes = startDANEProbes(ctx, r.DANE, sess)
+	}
+	if probes == nil {
+		return
+	}
+	probes.wg.Wait()
+	names := r.DANE.AdvertisedFor
+	hosts := make([]rfc7672.LiveMX, len(names))
+	for i, name := range names {
+		hosts[i].Name = name
+	}
+	for _, i := range probes.observed {
+		obs, _ := sess.Cached(names[i])
+		hosts[i] = rfc7672.LiveMX{Name: names[i], Probed: true, Rec: obs.Host, Certs: obs.Certs}
 	}
 	rfc7672.ApplyLive(r.DANE, r.Domain, hosts, time.Now())
 }

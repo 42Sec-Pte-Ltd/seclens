@@ -49,7 +49,12 @@ func fetchURL(ctx context.Context, deps Deps, rawURL string, limit int) ([]byte,
 		return nil, "", fmt.Errorf("refusing non-443 port %s", port)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	return fetchWith(ctx, evidenceTransport(deps, host), u.String(), limit)
+}
+
+// fetchWith takes a transport for this one request and leaves no connection open.
+func fetchWith(ctx context.Context, transport *http.Transport, rawURL string, limit int) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -60,8 +65,9 @@ func fetchURL(ctx context.Context, deps Deps, rawURL string, limit int) ([]byte,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-		Transport: evidenceTransport(deps, host),
+		Transport: transport,
 	}
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", err

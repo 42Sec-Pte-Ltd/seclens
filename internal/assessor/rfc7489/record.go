@@ -5,10 +5,13 @@ import (
 	"strings"
 )
 
-// Record holds parsed DMARC tag values (first occurrence wins per RFC 7489 §6.3).
+// Record holds parsed DMARC tag values. The first occurrence of a tag wins.
 type Record struct {
+	// Version keeps the published case. RFC 9989 §4.7: the value is case-sensitive.
 	Version    string
 	VersionSet bool
+	// VersionFirst is set when v is the first tag of the record (RFC 9989 §4.7).
+	VersionFirst bool
 
 	Policy    string
 	PolicySet bool
@@ -53,6 +56,7 @@ type Record struct {
 func ParseRecord(raw string) Record {
 	var rec Record
 	seen := make(map[string]bool)
+	first := true
 
 	for _, part := range strings.Split(raw, ";") {
 		part = strings.TrimSpace(part)
@@ -61,9 +65,14 @@ func ParseRecord(raw string) Record {
 		}
 		kv := strings.SplitN(part, "=", 2)
 		if len(kv) != 2 {
+			first = false
 			continue
 		}
 		key := strings.ToLower(strings.TrimSpace(kv[0]))
+		if first {
+			rec.VersionFirst = key == "v"
+			first = false
+		}
 		if seen[key] {
 			continue
 		}

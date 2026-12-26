@@ -207,15 +207,16 @@ func TestPopulateCheckScoresAndComputeScore(t *testing.T) {
 	r := report.Report{Profile: "mail", SPF: spf}
 	PopulateCheckScores(&r)
 
-	if spf.EarnedPoints != 20 {
-		t.Errorf("SPF EarnedPoints: got %d, want 20", spf.EarnedPoints)
+	// 12 DNS-querying terms in the tree: RFC 7208 §4.6.4 PermError, no evaluation points.
+	if spf.EarnedPoints != 15 {
+		t.Errorf("SPF EarnedPoints: got %d, want 15", spf.EarnedPoints)
 	}
-	t.Logf("SPF EarnedPoints=%d MaxPoints=%d (want 20/%d)", spf.EarnedPoints, spf.MaxPoints, MaxPointsSPF)
+	t.Logf("SPF EarnedPoints=%d MaxPoints=%d (want 15/%d)", spf.EarnedPoints, spf.MaxPoints, MaxPointsSPF)
 	if spf.MaxPoints != MaxPointsSPF {
 		t.Errorf("SPF MaxPoints: got %d, want %d", spf.MaxPoints, MaxPointsSPF)
 	}
-	if ComputeScore(r) != 20 {
-		t.Errorf("ComputeScore: got %d, want 20", ComputeScore(r))
+	if ComputeScore(r) != 15 {
+		t.Errorf("ComputeScore: got %d, want 15", ComputeScore(r))
 	}
 }
 
@@ -261,30 +262,79 @@ func TestScoreSPF(t *testing.T) {
 			earned: 20, // 5 + 10 + 5 (scoring contract lookup bonus on fail)
 		},
 		{
-			name: "redirect leniency uses effective lookup count",
+			name: "redirect chain counts the whole tree not only the target",
 			spf: &report.SPFResult{
 				Present:              true,
-				Status:               "pass",
+				Status:               "fail",
 				AllQualifier:         "-",
 				LookupCount:          12,
 				HasRedirect:          true,
 				RedirectDepth:        4,
 				EffectiveLookupCount: 1,
+				PermError:            true,
+			},
+			earned: 15, // 5 + 10 + 0 (RFC 7208 §4.6.4: 12 terms in the tree)
+		},
+		{
+			name: "ten lookup terms is the last value inside the limit",
+			spf: &report.SPFResult{
+				Present:      true,
+				Status:       "pass",
+				AllQualifier: "-",
+				LookupCount:  10,
 			},
 			earned: 20,
 		},
 		{
-			name: "redirect leniency lookup bonus through depth 20",
+			name: "eleven lookup terms forfeit the evaluation points",
 			spf: &report.SPFResult{
-				Present:              true,
-				Status:               "pass",
-				AllQualifier:         "-",
-				LookupCount:          12,
-				HasRedirect:          true,
-				RedirectDepth:        20,
-				EffectiveLookupCount: 1,
+				Present:      true,
+				Status:       "fail",
+				AllQualifier: "-",
+				LookupCount:  11,
+				PermError:    true,
 			},
-			earned: 20, // 5 + 10 + 5 (scoring contract cap at 20)
+			earned: 15, // 5 + 10 + 0
+		},
+		{
+			name: "stored report with eleven terms and no PermError flag",
+			spf: &report.SPFResult{
+				Present:      true,
+				Status:       "warn",
+				AllQualifier: "-",
+				LookupCount:  11,
+			},
+			earned: 15, // the count alone decides, so older stored reports re-score the same way
+		},
+		{
+			name: "softfail with eleven terms keeps only the publish points",
+			spf: &report.SPFResult{
+				Present:      true,
+				Status:       "fail",
+				AllQualifier: "~",
+				LookupCount:  11,
+				PermError:    true,
+			},
+			earned: 5, // softfail tier needs a non-fail status
+		},
+		{
+			name: "include target without SPF record is a PermError",
+			spf: &report.SPFResult{
+				Present:      true,
+				Status:       "fail",
+				AllQualifier: "-",
+				LookupCount:  1,
+				PermError:    true,
+			},
+			earned: 15, // 5 + 10 + 0 (RFC 7208 §5.2)
+		},
+		{
+			name: "lookup failed is not a missing record and not a score",
+			spf: &report.SPFResult{
+				Unmeasured: true,
+				Status:     report.CheckStatusUnmeasured,
+			},
+			earned: 0,
 		},
 		{
 			name: "present only no qualifier",
@@ -744,7 +794,7 @@ func TestScoreTLSRPT(t *testing.T) {
 	}
 }
 
-func TestSPFRedirectScoringLeniency(t *testing.T) {
+func TestSPFRedirectCountsWholeTree(t *testing.T) {
 	res := &report.SPFResult{
 		Present:              true,
 		Status:               "pass",
@@ -756,8 +806,8 @@ func TestSPFRedirectScoringLeniency(t *testing.T) {
 	}
 	r := report.Report{Profile: "mail", SPF: res}
 	score := ComputeScore(r)
-	if score != 20 {
-		t.Errorf("expected SPF contrib 20 (full lookup bonus via redirect leniency), got total %d", score)
+	if score != 15 {
+		t.Errorf("expected SPF contrib 15 (12 terms in the tree exceed RFC 7208 §4.6.4), got total %d", score)
 	}
 
 	res2 := &report.SPFResult{HasRedirect: true, RedirectDepth: 11}

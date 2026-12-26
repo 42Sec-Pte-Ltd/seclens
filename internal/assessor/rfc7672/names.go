@@ -9,6 +9,7 @@ import (
 const (
 	qtypeTLSA  = 52
 	qtypeCNAME = 5
+	qtypeA     = 1
 )
 
 const maxTLSACNAMEDepth = 5
@@ -36,7 +37,11 @@ func lookupTLSAFollow(ctx context.Context, dns DNS, name string, depth int) (Que
 	if err != nil {
 		return QueryResult{}, err
 	}
-	if len(qr.RRs) > 0 {
+	if qr.failed() {
+		// RFC 7672 §2.2: a lookup error is not "no TLSA".
+		return qr, fmt.Errorf("tlsa lookup for %s: dns rcode %d", name, qr.Status)
+	}
+	if len(qr.RRs) > 0 || qr.NoAlias {
 		return qr, nil
 	}
 	cnameQR, err := dns.LookupRRWithMeta(ctx, name, qtypeCNAME)
@@ -48,7 +53,27 @@ func lookupTLSAFollow(ctx context.Context, dns DNS, name string, depth int) (Que
 		if target == "" || strings.EqualFold(target, name) {
 			continue
 		}
-		return lookupTLSAFollow(ctx, dns, target, depth+1)
+		sub, err := lookupTLSAFollow(ctx, dns, target, depth+1)
+		if err != nil {
+			return sub, err
+		}
+		// The TLSA RRset is secure only when the alias that leads to it is secure too (RFC 7672 §2.2).
+		sub.AD = sub.AD && cnameQR.AD
+		sub.ADUnavailable = sub.ADUnavailable || cnameQR.ADUnavailable
+		return sub, nil
 	}
 	return qr, nil
+}
+
+// hostZoneInsecure reports whether the MX host's address records were answered
+// without DNSSEC validation. RFC 7672 §2.2.2: a client looks up A/AAAA first and
+// does not search for TLSA when that answer is "insecure", because some unsigned
+// zones fail TLSA queries. Only a definite answer without AD counts. A failed
+// address lookup or a resolver without AD support leaves the question open.
+func hostZoneInsecure(ctx context.Context, dns DNS, host string) bool {
+	qr, err := dns.LookupRRWithMeta(ctx, host, qtypeA)
+	if err != nil || qr.failed() || qr.ADUnavailable {
+		return false
+	}
+	return !qr.AD
 }

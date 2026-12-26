@@ -66,7 +66,7 @@ If a GET to `/api/result/{domain}` returns 403, use the MCP `get_result` tool in
 Call in this order.
 
 1. **`get_result`** `{ "domain": "example.com" }`
-   Latest stored public assessment. If the payload is a full report, use it. If it says results expired (public reports live 24 hours) or there is no result, go to step 2.
+   Latest stored public assessment. If the payload is a full report, use it. Public reports stay available, so check `Generated` for when the assessment ran. If there is no result, or you need a fresh one, go to step 2.
 2. **`assess_domain`** `{ "domain": "example.com" }`
    Queues a public assessment. Typical reply: `{"status":"started","count":1,"message":"Assessments queued (durable). Poll /api/result/{domain}"}`.
 3. Poll **`get_result`** every few seconds until `Score` and protocol objects are present. Do not start a second assess unless the first clearly failed.

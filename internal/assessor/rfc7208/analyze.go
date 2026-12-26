@@ -60,7 +60,8 @@ func AnalyzeRecord(raw string, gate Gate) report.SPFResult {
 	applyTerminationAnalysis(&res)
 
 	if rec.lookupCount > maxLookupTerms {
-		res.Issues = append(res.Issues, fmt.Sprintf("too many DNS lookups (%d > 10) — receivers may treat as permerror", rec.lookupCount))
+		res.Issues = append(res.Issues, fmt.Sprintf("too many DNS lookups (%d > %d) — PermError per RFC 7208 §4.6.4", rec.lookupCount, maxLookupTerms))
+		res.PermError = true
 		res.Status = "fail"
 	} else if rec.lookupCount > 8 {
 		res.Issues = append(res.Issues, fmt.Sprintf("high number of DNS lookups (%d) — close to the 10 limit, risky with includes", rec.lookupCount))
@@ -144,6 +145,10 @@ func reconcileLocalStatus(res *report.SPFResult) {
 }
 
 func reconcileFinalStatus(res *report.SPFResult) {
+	// Not measured: the status and message already say so.
+	if res.Unmeasured {
+		return
+	}
 	// Absent SPF: keep the discovery message; do not overwrite with "SPF present …" copy.
 	if !res.Present {
 		if res.Status == "info" || res.Status == "" {
@@ -152,6 +157,12 @@ func reconcileFinalStatus(res *report.SPFResult) {
 		if res.Message == "" {
 			res.Message = "No SPF record found"
 		}
+		return
+	}
+	if res.PermError {
+		// The local pass message would contradict the fail status.
+		res.Status = "fail"
+		res.Message = "SPF evaluation ends in PermError (RFC 7208)"
 		return
 	}
 	if res.Status == "fail" {

@@ -2,13 +2,13 @@ package assessor
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"seclens/internal/report"
 )
 
-// Bounds keep DNS traces compact for storage and bulk JSONL
-// consumers: summaries are always kept; raw JSON bodies are
+// Bounds keep a stored report small: summaries are always kept, raw JSON bodies are
 // subject to a per-response cap and a per-report budget.
 const (
 	dnsTraceMaxEntries = 600
@@ -22,11 +22,13 @@ type dnsTraceCollector struct {
 	mu        sync.Mutex
 	entries   []report.DNSQueryTrace
 	rawBudget int
+	// summaryOnly drops the raw bodies and marks them as omitted. Set before use.
+	summaryOnly bool
 }
 
 type dnsTraceCtxKey struct{}
 
-// withDNSTrace attaches a fresh collector to the context; every doQuery through
+// withDNSTrace attaches a fresh collector to the context; every query sent through
 // this context records its provider outcomes.
 func withDNSTrace(ctx context.Context) (context.Context, *dnsTraceCollector) {
 	c := &dnsTraceCollector{rawBudget: dnsTraceRawBudget}
@@ -47,12 +49,14 @@ func (t *dnsTraceCollector) record(e report.DNSQueryTrace) {
 	if len(t.entries) >= dnsTraceMaxEntries {
 		return
 	}
+	// The entry may be shared with other reports; the budget edits a copy.
+	e.Providers = slices.Clone(e.Providers)
 	for i := range e.Providers {
 		p := &e.Providers[i]
 		if len(p.Raw) == 0 {
 			continue
 		}
-		if len(p.Raw) > dnsTracePerRawCap || len(p.Raw) > t.rawBudget {
+		if t.summaryOnly || len(p.Raw) > dnsTracePerRawCap || len(p.Raw) > t.rawBudget {
 			p.Raw = nil
 			p.RawOmitted = true
 			continue
@@ -60,6 +64,17 @@ func (t *dnsTraceCollector) record(e report.DNSQueryTrace) {
 		t.rawBudget -= len(p.Raw)
 	}
 	t.entries = append(t.entries, e)
+}
+
+// wantsRaw reports whether the raw bodies are kept in this trace.
+func (t *dnsTraceCollector) wantsRaw() bool { return t != nil && !t.summaryOnly }
+
+// usable reports whether a kept entry holds what this trace needs.
+func (t *dnsTraceCollector) usable(e *report.DNSQueryTrace) bool {
+	if e == nil {
+		return false
+	}
+	return t.summaryOnly || !slices.ContainsFunc(e.Providers, func(p report.DNSProviderTrace) bool { return p.RawOmitted })
 }
 
 // snapshot returns a copy of the collected entries (safe against late writers

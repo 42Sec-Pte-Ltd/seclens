@@ -24,7 +24,14 @@ func Check(ctx context.Context, req Request, deps Deps) report.MTASTSResult {
 
 	res := report.MTASTSResult{Status: "info"}
 	name := "_mta-sts." + strings.TrimSuffix(domain, ".")
-	txts, _ := deps.DNS.LookupTXT(ctx, name)
+	txts, err := deps.DNS.LookupTXT(ctx, name)
+	if err != nil {
+		res.Unmeasured = true
+		res.Status = report.CheckStatusUnmeasured
+		res.Message = "MTA-STS could not be measured (DNS lookup failed)"
+		res.Issues = append(res.Issues, fmt.Sprintf("DNS lookup failed: %v", err))
+		return res
+	}
 
 	rawTXT, advertised, txtIssue := selectMTASTSTXT(txts)
 	if txtIssue != "" {
@@ -58,6 +65,7 @@ func Check(ctx context.Context, req Request, deps Deps) report.MTASTSResult {
 	}
 
 	fetch, err := resolvePolicyFetch(ctx, deps, domain)
+	res.PolicyKeyExchange = fetch.keyExchange
 	if err != nil {
 		res.PolicyFetch = report.PolicyFetchFailed
 		res.Issues = append(res.Issues, classifyFetchError(err))

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"seclens/internal/assessor/dnsask"
 	"seclens/internal/report"
 )
 
@@ -53,6 +54,15 @@ func Check(ctx context.Context, req Request, deps Deps) report.DANEResult {
 		records    []string
 		parsed     []report.TLSARecord
 		issues     []string
+		// lookupFailed: the TLSA lookup got no usable answer.
+		// insecureHost: the host's address records are unsigned, so DANE does
+		// not apply to it and the failed lookup is not a gap (RFC 7672 §2.2.2).
+		lookupFailed bool
+		insecureHost bool
+		// secure: the resolver validated the TLSA answer (AD bit).
+		// adKnown: the resolver reports the AD bit at all.
+		secure  bool
+		adKnown bool
 	}
 	results := make([]mxTLSAResult, len(uniqueMX))
 
@@ -66,10 +76,23 @@ func Check(ctx context.Context, req Request, deps Deps) report.DANEResult {
 		go func(idx int, h, ownerName string) {
 			defer wg.Done()
 			qr, err := fetchTLSA(ctx, deps.DNS, ownerName)
-			if err != nil || len(qr.RRs) == 0 {
+			if err != nil {
+				results[idx] = mxTLSAResult{
+					lookupFailed: true,
+					insecureHost: hostZoneInsecure(ctx, deps.DNS, h),
+				}
 				return
 			}
-			hr := mxTLSAResult{advertised: true}
+			if len(qr.RRs) == 0 {
+				return
+			}
+			// Without AD, DANE does not apply: ask the other provider too.
+			if !qr.AD && !qr.ADUnavailable {
+				if again, err := fetchTLSA(dnsask.WithSecondOpinion(ctx), deps.DNS, ownerName); err == nil && len(again.RRs) > 0 && again.AD {
+					qr = again
+				}
+			}
+			hr := mxTLSAResult{advertised: true, adKnown: !qr.ADUnavailable, secure: qr.AD && !qr.ADUnavailable}
 			for _, rr := range qr.RRs {
 				raw := strings.TrimSpace(rr.Data)
 				if raw == "" {
@@ -93,12 +116,30 @@ func Check(ctx context.Context, req Request, deps Deps) report.DANEResult {
 	}
 	wg.Wait()
 
+	openLookups := 0
+	adKnown := true
 	for i, host := range uniqueMX {
 		hr := results[i]
+		if hr.lookupFailed {
+			res.LookupFailedFor = append(res.LookupFailedFor, host)
+			if hr.insecureHost {
+				res.Issues = append(res.Issues, "TLSA lookup failed for "+host+"; its address records are not DNSSEC-validated, so DANE does not apply to this host (RFC 7672 §2.2.2)")
+			} else {
+				openLookups++
+				res.Issues = append(res.Issues, "TLSA lookup failed for "+host+" (DNS error); TLSA presence for this host is unknown")
+			}
+			continue
+		}
 		if !hr.advertised {
 			continue
 		}
 		res.AdvertisedFor = append(res.AdvertisedFor, host)
+		if !hr.adKnown {
+			adKnown = false
+		}
+		if hr.secure {
+			res.SecureFor = append(res.SecureFor, host)
+		}
 		if len(hr.records) > 0 {
 			res.Records[host] = hr.records
 		}
@@ -108,8 +149,24 @@ func Check(ctx context.Context, req Request, deps Deps) report.DANEResult {
 		res.Issues = append(res.Issues, hr.issues...)
 	}
 
+	// RFC 7672 §2.2: DANE applies to a host only when its TLSA RRset is secure.
+	// The per-host verdict counts only when every TLSA answer came with AD information.
+	res.TLSAADChecked = adKnown && len(res.AdvertisedFor) > 0
+	if !res.TLSAADChecked {
+		res.SecureFor = nil
+	}
+
 	res.MXCovered = MXCovered(uniqueMX, res.ParsedRecords)
 	res.SyntaxOK = allTLSASyntaxOK(res.ParsedRecords)
+
+	if openLookups > 0 {
+		// TLSA presence is unknown for at least one host that may be DANE-capable.
+		res.Unmeasured = true
+		res.MXCovered = false
+		res.Status = report.CheckStatusUnmeasured
+		res.Message = "DANE could not be measured (DNS lookup failed)"
+		return res
+	}
 
 	applyStatus(&res, len(uniqueMX))
 	return res

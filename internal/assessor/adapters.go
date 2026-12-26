@@ -84,7 +84,7 @@ func lookupRRMeta[R any, Q any](
 	ctx context.Context,
 	name string,
 	qtype uint16,
-	newQ func(ad bool, unavailable bool, status int, rrs []R) Q,
+	newQ func(qr QueryResult, rrs []R) Q,
 	newR func(name string, typ uint16, data string, ttl int) R,
 ) (Q, error) {
 	qr, err := DefaultClient.LookupRRWithMeta(ctx, name, qtype)
@@ -96,15 +96,16 @@ func lookupRRMeta[R any, Q any](
 	for _, rr := range qr.RRs {
 		rrs = append(rrs, newR(rr.Name, rr.Type, rr.Data, rr.TTL))
 	}
-	return newQ(qr.AD, qr.ADUnavailable || !resolverReportsAD(), qr.Status, rrs), nil
+	qr.ADUnavailable = qr.ADUnavailable || !resolverReportsAD()
+	return newQ(qr, rrs), nil
 }
 
 type dnssecDNS struct{}
 
 func (dnssecDNS) LookupRRWithMeta(ctx context.Context, name string, qtype uint16) (rfc4035.QueryResult, error) {
 	return lookupRRMeta(ctx, name, qtype,
-		func(ad bool, unavailable bool, status int, rrs []rfc4035.RR) rfc4035.QueryResult {
-			return rfc4035.QueryResult{AD: ad, ADUnavailable: unavailable, Status: status, RRs: rrs}
+		func(qr QueryResult, rrs []rfc4035.RR) rfc4035.QueryResult {
+			return rfc4035.QueryResult{AD: qr.AD, ADUnavailable: qr.ADUnavailable, Status: qr.Status, Detail: qr.Detail, RRs: rrs}
 		},
 		func(name string, typ uint16, data string, ttl int) rfc4035.RR {
 			return rfc4035.RR{Name: name, Type: typ, Data: data, TTL: ttl}
@@ -118,8 +119,8 @@ type daneDNS struct{}
 
 func (daneDNS) LookupRRWithMeta(ctx context.Context, name string, qtype uint16) (rfc7672.QueryResult, error) {
 	return lookupRRMeta(ctx, name, qtype,
-		func(ad bool, _ bool, status int, rrs []rfc7672.RR) rfc7672.QueryResult {
-			return rfc7672.QueryResult{AD: ad, Status: status, RRs: rrs}
+		func(qr QueryResult, rrs []rfc7672.RR) rfc7672.QueryResult {
+			return rfc7672.QueryResult{AD: qr.AD, ADUnavailable: qr.ADUnavailable, Status: qr.Status, NoAlias: qr.NoAlias, RRs: rrs}
 		},
 		func(name string, typ uint16, data string, ttl int) rfc7672.RR {
 			return rfc7672.RR{Name: name, Type: typ, Data: data, TTL: ttl}

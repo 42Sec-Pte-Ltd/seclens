@@ -30,6 +30,11 @@ const (
 	MaxPointsNullMXSPFNoDNSSEC    = 30
 	MaxPointsNullMXDMARCNoDNSSEC  = 40
 
+	// MaxSPFLookupTerms is the RFC 7208 §4.6.4 limit on DNS-querying terms
+	// (include, a, mx, ptr, exists, redirect) across the whole record tree.
+	// Above it every conforming receiver returns PermError.
+	MaxSPFLookupTerms = 10
+
 	// PointsDMARCSPNone is deducted when p=reject or p=quarantine and sp=none.
 	// RFC 7489 applies p= to subdomains when sp= is absent. Explicit sp=none
 	// leaves every subdomain unenforced while the organizational name enforces.
@@ -59,7 +64,7 @@ func effectiveProfile(r report.Report) string {
 		return ProfileMail
 	}
 	// Empty MXs and not mail-enabled → no_mx.
-	// Do not promote leftover DKIM/MTASTS/DANE objects to mail (stale history fields).
+	// Do not promote leftover DKIM/MTASTS/DANE objects to mail (stale fields of an older report).
 	return ProfileNoMX
 }
 
@@ -75,7 +80,7 @@ func nullMXDNSSECApplicable(d *report.DNSSECResult) bool {
 }
 
 // PopulateCheckScores sets EarnedPoints and MaxPoints on each sub-result using the
-// same rules as ComputeScore. Call after checks complete (and when re-scoring history).
+// same rules as ComputeScore. Call after checks complete (and when re-scoring a stored report).
 func PopulateCheckScores(r *report.Report) {
 	if r == nil {
 		return
@@ -276,10 +281,13 @@ func spfHasSyntaxPermError(spf *report.SPFResult) bool {
 	return false
 }
 
-// SPF points: publish + policy tier (-all/~all) + lookup budget (Pulse/UI matrix; see scoring_status_matrix_test).
+// SPF points: publish + policy tier (-all/~all) + evaluation (see scoring_status_matrix_test).
+// The evaluation points need the whole record tree to stay within MaxSPFLookupTerms
+// and to evaluate without PermError (every include/redirect target publishes SPF).
+// The count is the tree total. A redirect hop and the terms before it count too.
 func scoreSPF(spf *report.SPFResult) (earned, max int) {
 	max = MaxPointsSPF
-	if spf == nil || !spf.Present {
+	if spf == nil || spf.Unmeasured || !spf.Present {
 		return 0, max
 	}
 	if spfHasSyntaxPermError(spf) {
@@ -294,11 +302,7 @@ func scoreSPF(spf *report.SPFResult) (earned, max int) {
 			earned += 5
 		}
 	}
-	lc := spf.LookupCount
-	if spf.HasRedirect && spf.RedirectDepth > 0 && spf.RedirectDepth < 20 && spf.EffectiveLookupCount > 0 {
-		lc = spf.EffectiveLookupCount
-	}
-	if lc <= 20 {
+	if spf.LookupCount <= MaxSPFLookupTerms && !spf.PermError {
 		earned += 5
 	}
 	return earned, max
@@ -309,7 +313,7 @@ func scoreSPF(spf *report.SPFResult) (earned, max int) {
 // pct does not change points. Null-MX uses scoreDMARCNullMX.
 func scoreDMARC(dmarc *report.DMARCResult) (earned, max int) {
 	max = MaxPointsDMARC
-	if dmarc == nil || !dmarc.SyntaxOK {
+	if dmarc == nil || dmarc.Unmeasured || !dmarc.SyntaxOK {
 		return 0, max
 	}
 	var base int
@@ -342,7 +346,7 @@ func deductSPNone(earned int, dmarc *report.DMARCResult) int {
 // 0 if no selectors, wildcard, or every discovered key fails that rule. ENT subtree alone does not score.
 func scoreDKIM(dkim *report.DKIMResult) (earned, max int) {
 	max = MaxPointsDKIM
-	if dkim == nil || len(dkim.SelectorsFound) == 0 || dkim.WildcardDetected {
+	if dkim == nil || dkim.Unmeasured || len(dkim.SelectorsFound) == 0 || dkim.WildcardDetected {
 		return 0, max
 	}
 	for _, k := range dkim.Keys {
@@ -356,7 +360,7 @@ func scoreDKIM(dkim *report.DKIMResult) (earned, max int) {
 // MTA-STS tier: 0 (absent or fail) / 5 (DNS) / 10 (policy body) / 15 (full pass).
 func scoreMTASTS(mtasts *report.MTASTSResult) (earned, max int) {
 	max = MaxPointsMTASTS
-	if mtasts == nil || !mtasts.DNSAdvertised || mtasts.Status == "fail" {
+	if mtasts == nil || mtasts.Unmeasured || !mtasts.DNSAdvertised || mtasts.Status == "fail" {
 		return 0, max
 	}
 	if mtasts.Status == "pass" {
@@ -374,7 +378,7 @@ func scoreMTASTS(mtasts *report.MTASTSResult) (earned, max int) {
 // - 10 only for Status=="pass" (≥1 valid mailto:/https: rua URI)
 func scoreTLSRPT(tlsrpt *report.TLSRPTResult) (earned, max int) {
 	max = MaxPointsTLSRPT
-	if tlsrpt == nil || !tlsrpt.Present || !tlsrpt.SyntaxOK {
+	if tlsrpt == nil || tlsrpt.Unmeasured || !tlsrpt.Present || !tlsrpt.SyntaxOK {
 		return 0, max
 	}
 	if tlsrpt.Status == "pass" {
@@ -384,13 +388,21 @@ func scoreTLSRPT(tlsrpt *report.TLSRPTResult) (earned, max int) {
 }
 
 // scoreDANE awards tiered DANE points:
-//   - 0 when no TLSA is advertised, or live DNSSEC-validated TLSA does not match
-//   - 5 when TLSA is present for any MX host
+//   - 0 when no TLSA is advertised, when no TLSA answer was DNSSEC-validated
+//     (DANE then applies to no host, RFC 7672 §2.2), or when live
+//     DNSSEC-validated TLSA does not match
+//   - 5 when TLSA is present and validated for any MX host
 //   - 10 when all MX hosts are covered, syntax is OK, and DNSSECValidated
-//     (DS+DNSKEY+resolver AD observed; set post-enrich)
+//     (mail domain and every TLSA answer validated; set post-enrich)
+//
+// A result without per-host AD information (TLSAADChecked false: a report from
+// before that field, or a resolver without AD) keeps 5 for any advertised TLSA.
 func scoreDANE(dane *report.DANEResult) (earned, max int) {
 	max = MaxPointsDANE
-	if dane == nil || len(dane.AdvertisedFor) == 0 || dane.LiveBreaksDelivery() {
+	if dane == nil || dane.Unmeasured || len(dane.AdvertisedFor) == 0 || dane.LiveBreaksDelivery() {
+		return 0, max
+	}
+	if dane.TLSAADChecked && len(dane.SecureFor) == 0 {
 		return 0, max
 	}
 	if dane.MXCovered && dane.SyntaxOK && dane.DNSSECValidated {
@@ -404,7 +416,7 @@ func dnssecFullyValidated(dnssec *report.DNSSECResult) bool {
 }
 
 func dnssecEarnedPoints(dnssec *report.DNSSECResult, max int) int {
-	if dnssec == nil || !dnssec.TLDSupported || dnssec.InsecureOnly {
+	if dnssec == nil || dnssec.Unmeasured || dnssec.ValidationFailed || !dnssec.TLDSupported || dnssec.InsecureOnly {
 		return 0
 	}
 	if dnssecFullyValidated(dnssec) {
@@ -414,6 +426,29 @@ func dnssecEarnedPoints(dnssec *report.DNSSECResult, max int) int {
 		return max / 2
 	}
 	return 0
+}
+
+// UnmeasuredChecks names the scored checks of the report's profile that could not
+// be measured (DNS failure or timeout). A report with any of them has no score:
+// counting an unknown as absent would state something that was not observed.
+func UnmeasuredChecks(r report.Report) []string {
+	var out []string
+	add := func(name string, unmeasured bool) {
+		if unmeasured {
+			out = append(out, name)
+		}
+	}
+	add("SPF", r.SPF != nil && r.SPF.Unmeasured)
+	add("DMARC", r.DMARC != nil && r.DMARC.Unmeasured)
+	add("DNSSEC", r.DNSSEC != nil && r.DNSSEC.Unmeasured)
+	if IsNoMailProfile(r) {
+		return out
+	}
+	add("DKIM", r.DKIM != nil && r.DKIM.Unmeasured)
+	add("MTA-STS", r.MTASTS != nil && r.MTASTS.Unmeasured)
+	add("TLS-RPT", r.TLSRPT != nil && r.TLSRPT.Unmeasured)
+	add("DANE", r.DANE != nil && r.DANE.Unmeasured)
+	return out
 }
 
 // scoreDNSSEC awards half points for DS only and full points for DS+DNSKEY+resolver AD.

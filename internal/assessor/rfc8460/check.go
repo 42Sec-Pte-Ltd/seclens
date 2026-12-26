@@ -2,6 +2,7 @@ package rfc8460
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"seclens/internal/report"
@@ -21,7 +22,14 @@ func Check(ctx context.Context, req Request, deps Deps) report.TLSRPTResult {
 
 	res := report.TLSRPTResult{Status: "info"}
 	name := "_smtp._tls." + strings.TrimSuffix(domain, ".")
-	txts, _ := deps.DNS.LookupTXT(ctx, name)
+	txts, err := deps.DNS.LookupTXT(ctx, name)
+	if err != nil {
+		res.Unmeasured = true
+		res.Status = report.CheckStatusUnmeasured
+		res.Message = "TLS-RPT could not be measured (DNS lookup failed)"
+		res.Issues = append(res.Issues, fmt.Sprintf("DNS lookup failed: %v", err))
+		return res
+	}
 
 	rawTXT, present, txtIssue := selectTLSRPTTXT(txts)
 	res.Raw = rawTXT

@@ -15,7 +15,14 @@ type QueryResult struct {
 	RRs    []RR
 	AD     bool
 	Status int
+	// ADUnavailable is set when the resolver cannot report the AD bit.
+	ADUnavailable bool
+	// NoAlias is set when the resolver knows that the answer carried no CNAME.
+	NoAlias bool
 }
+
+// failed reports an RCODE other than NOERROR (0) and NXDOMAIN (3).
+func (q QueryResult) failed() bool { return q.Status != 0 && q.Status != 3 }
 
 // DNS performs DNS lookups for RFC 7672 TLSA discovery (type 52).
 type DNS interface {

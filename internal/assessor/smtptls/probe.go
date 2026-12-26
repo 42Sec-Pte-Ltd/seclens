@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/idna"
@@ -26,7 +28,17 @@ import (
 const (
 	dialTimeout   = 8 * time.Second
 	legacyTimeout = 3 * time.Second
+
+	// Bounds for one SMTP reply. RFC 5321 §4.5.3.1.5 allows 512 bytes per line, and
+	// real EHLO replies stay far below 100 lines.
+	maxReplyLine  = 2 * 1024
+	maxReplyLines = 100
+	maxReplyBytes = 64 * 1024
 )
+
+// errReplyTooLong says nothing about the server's TLS, so the host counts as not
+// verified.
+var errReplyTooLong = errors.New("smtp reply too long")
 
 // Observation is one MX host. Certs is the presented chain, leaf first.
 // Certs is not part of the JSON report.
@@ -54,6 +66,8 @@ type IPGuard interface {
 
 // Deps is the network edge. Nil Dial uses net.Dialer. Nil Now uses time.Now.
 // Nil PTR skips the reverse lookup. Nil Roots uses the system WebPKI pool.
+// Nil Blocks uses the process-wide memory, but only when Dial is nil too: a replaced
+// dialer says nothing about the real port 25.
 type Deps struct {
 	DNS     Resolver
 	Gate    Gate
@@ -62,11 +76,13 @@ type Deps struct {
 	PTR     func(ctx context.Context, ip net.IP) ([]string, error)
 	Now     func() time.Time
 	Roots   *x509.CertPool
+	Blocks  *BlockMemory
 }
 
 // Session caches one Observation per host for a single assessment.
 type Session struct {
 	deps Deps
+	id   uint64 // tells the sessions apart in the BlockMemory
 
 	mu       sync.Mutex
 	cache    map[string]Observation
@@ -80,8 +96,10 @@ type call struct {
 
 // NewSession returns an empty per-assessment cache.
 func NewSession(deps Deps) *Session {
-	return &Session{deps: deps, cache: map[string]Observation{}, inflight: map[string]*call{}}
+	return &Session{id: sessionIDs.Add(1), deps: deps, cache: map[string]Observation{}, inflight: map[string]*call{}}
 }
+
+var sessionIDs atomic.Uint64
 
 // Cached reports a previous observation without dialing.
 func (s *Session) Cached(host string) (Observation, bool) {
@@ -94,6 +112,9 @@ func (s *Session) Cached(host string) (Observation, bool) {
 	obs, ok := s.cache[key]
 	return obs, ok
 }
+
+// HostKey is the name under which a Session caches a host.
+func HostKey(host string) string { return normalizeHost(host) }
 
 // Probe returns the cached observation or dials once.
 func (s *Session) Probe(ctx context.Context, host string) Observation {
@@ -133,6 +154,14 @@ func (s *Session) probe(ctx context.Context, host string) Observation {
 	if !s.deps.Gate.ValidShape(host) {
 		return rec
 	}
+	// Ask before the lookup: no DNS query for a dial that will not happen.
+	mem := s.memory()
+	if ok, retry := mem.admit(); !ok {
+		if retry {
+			go s.retryPort(context.WithoutCancel(ctx), mem, host)
+		}
+		return rec
+	}
 	ips, err := s.deps.DNS.ResolveHostIPs(ctx, host)
 	if err != nil {
 		return rec
@@ -143,14 +172,25 @@ func (s *Session) probe(ctx context.Context, host string) Observation {
 	}
 	ip := allowed[0]
 	addr := net.JoinHostPort(ip.String(), "25")
+	deadline, limited := ctx.Deadline()
+	short := limited && time.Until(deadline) < dialTimeout
 	conn, err := s.dial(ctx, addr, dialTimeout)
+	mem.record(ctx, s.id, ip.String(), short, err)
 	if err != nil {
 		return rec
 	}
 	obs := readSession(ctx, conn, host, s.deps.Roots, s.now())
 	obs.IP = ip
+	// The legacy probe and the PTR lookup do not depend on each other, so the host
+	// costs the slower of the two and not the sum.
+	var wg sync.WaitGroup
+	var legacy string
 	if obs.Host.Reachable && obs.Host.STARTTLS == report.MXTLSSTARTTLSOffered {
-		obs.Host.LegacyTLS = s.legacy(ctx, addr, host)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			legacy = s.legacy(ctx, addr, host)
+		}()
 	}
 	if obs.Host.Reachable && s.deps.PTR != nil {
 		names, err := s.deps.PTR(ctx, ip)
@@ -159,7 +199,32 @@ func (s *Session) probe(ctx context.Context, host string) Observation {
 			obs.Host.PTRMatch = matchName(firstEqual(obs.Host.PTRNames, host), host, true)
 		}
 	}
+	wg.Wait()
+	obs.Host.LegacyTLS = legacy
 	return obs
+}
+
+// retryPort tries the blocked port once, beside the scan, which does not wait for
+// it. It only connects: a server that answers is probed by the next assessment.
+func (s *Session) retryPort(ctx context.Context, mem *BlockMemory, host string) {
+	dialed := false
+	defer func() { mem.retried(dialed) }()
+	ctx, cancel := context.WithTimeout(ctx, retryBudget)
+	defer cancel()
+	ips, err := s.deps.DNS.ResolveHostIPs(ctx, host)
+	if err != nil {
+		return
+	}
+	allowed := s.deps.IPGuard.PublicIPs(ips)
+	if len(allowed) == 0 || s.deps.IPGuard.IsPrivateOrLocal(allowed[0]) {
+		return
+	}
+	dialed = true
+	conn, err := s.dial(ctx, net.JoinHostPort(allowed[0].String(), "25"), dialTimeout)
+	mem.record(ctx, s.id, allowed[0].String(), false, err)
+	if err == nil {
+		_ = conn.Close()
+	}
 }
 
 func (s *Session) dial(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
@@ -171,6 +236,13 @@ func (s *Session) dial(ctx context.Context, addr string, timeout time.Duration) 
 	return (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 }
 
+func (s *Session) memory() *BlockMemory {
+	if s.deps.Blocks != nil || s.deps.Dial != nil {
+		return s.deps.Blocks
+	}
+	return processBlocks
+}
+
 func (s *Session) now() time.Time {
 	if s.deps.Now != nil {
 		return s.deps.Now()
@@ -178,6 +250,9 @@ func (s *Session) now() time.Time {
 	return time.Now()
 }
 
+// legacy opens a second session that offers only TLS 1.0 and 1.1. It returns "" when
+// the server was never asked, for example when it answers the second connection with
+// 421, or when it did not answer in time.
 func (s *Session) legacy(ctx context.Context, addr, host string) string {
 	ctx, cancel := context.WithTimeout(ctx, legacyTimeout)
 	defer cancel()
@@ -186,17 +261,16 @@ func (s *Session) legacy(ctx context.Context, addr, host string) string {
 		return ""
 	}
 	defer conn.Close()
-	ok, err := legacyHandshake(ctx, conn, host)
-	if err != nil && !ok {
-		if ctx.Err() != nil {
-			return ""
-		}
+	offered, err := legacyHandshake(ctx, conn, host)
+	switch {
+	case err == nil:
+		return report.MXTLSLegacyAccepted
+	case !offered || ctx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded):
+		return ""
+	default:
+		// A TLS alert, or a closed connection as the answer to the ClientHello.
 		return report.MXTLSLegacyRejected
 	}
-	if ok {
-		return report.MXTLSLegacyAccepted
-	}
-	return report.MXTLSLegacyRejected
 }
 
 func unreachable(host string) Observation {
@@ -268,7 +342,7 @@ func readSession(ctx context.Context, conn net.Conn, host string, roots *x509.Ce
 	}
 	_ = conn.SetDeadline(deadline)
 
-	br := bufio.NewReader(conn)
+	br := bufio.NewReaderSize(conn, maxReplyLine)
 	code, lines, err := readSMTPReply(br)
 	if err != nil || code != 220 {
 		obs.Host.Error = report.MXTLSErrUnreachable
@@ -297,12 +371,17 @@ func readSession(ctx context.Context, conn net.Conn, host string, roots *x509.Ce
 		return obs
 	}
 	obs.Host.STARTTLS = report.MXTLSSTARTTLSOffered
+	// From here on the server has offered STARTTLS. A broken or temporary answer says
+	// nothing about its TLS, so the host is not verified.
 	if _, err := fmt.Fprintf(conn, "STARTTLS\r\n"); err != nil {
-		obs.Host.Error = report.MXTLSErrNoSTARTTLS
-		return obs
+		return notVerified(obs)
 	}
 	code, _, err = readSMTPReply(br)
-	if err != nil || code != 220 {
+	// A 4xx reply is temporary (RFC 3207: 454).
+	if err != nil || code/100 == 4 {
+		return notVerified(obs)
+	}
+	if code != 220 {
 		obs.Host.Error = report.MXTLSErrNoSTARTTLS
 		return obs
 	}
@@ -311,12 +390,59 @@ func readSession(ctx context.Context, conn net.Conn, host string, roots *x509.Ce
 	tlsConn = tls.Client(conn, cfg)
 	hsErr := tlsConn.HandshakeContext(ctx)
 	state := tlsConn.ConnectionState()
+	// Out of time before a certificate arrived: there is nothing to judge.
+	if (isTimeout(hsErr) || errors.Is(hsErr, context.Canceled)) && len(state.PeerCertificates) == 0 {
+		return notVerified(obs)
+	}
 	fillTLS(&obs, state, hsErr, roots, now)
 	return obs
 }
 
+// notVerified marks a host whose TLS could not be observed. The DANE and MTA-STS
+// checks leave the status unchanged for it.
+func notVerified(obs Observation) Observation {
+	obs.Host.Reachable = false
+	obs.Host.Error = report.MXTLSErrUnreachable
+	return obs
+}
+
+// KeyExchangeName names the negotiated TLS group. A group without a known name
+// gets a stable hex fallback such as group-0x11ec. Zero (no group) gives "".
+func KeyExchangeName(id tls.CurveID) string {
+	switch id {
+	case 0:
+		return ""
+	case tls.X25519MLKEM768:
+		return "X25519MLKEM768"
+	case tls.SecP256r1MLKEM768:
+		return "SecP256r1MLKEM768"
+	case tls.SecP384r1MLKEM1024:
+		return "SecP384r1MLKEM1024"
+	case tls.MLKEM1024:
+		return "MLKEM1024"
+	case tls.X25519:
+		return "X25519"
+	case tls.CurveP256:
+		return "P-256"
+	case tls.CurveP384:
+		return "P-384"
+	case tls.CurveP521:
+		return "P-521"
+	}
+	return fmt.Sprintf("group-0x%04x", uint16(id))
+}
+
+// KeyExchangeObserved returns the group of a TLS 1.2 or 1.3 session, else "".
+func KeyExchangeObserved(state tls.ConnectionState) string {
+	if state.Version != tls.VersionTLS12 && state.Version != tls.VersionTLS13 {
+		return ""
+	}
+	return KeyExchangeName(state.CurveID)
+}
+
 func fillTLS(obs *Observation, state tls.ConnectionState, hsErr error, roots *x509.CertPool, now time.Time) {
 	obs.Host.TLSVersion = tlsVersionName(state.Version)
+	obs.Host.KeyExchange = KeyExchangeObserved(state)
 	if state.CipherSuite != 0 {
 		obs.Host.Cipher = tls.CipherSuiteName(state.CipherSuite)
 		obs.Host.CipherWeak = cipherWeak(state.CipherSuite)
@@ -361,23 +487,41 @@ func fillTLS(obs *Observation, state tls.ConnectionState, hsErr error, roots *x5
 	}
 }
 
-func legacyHandshake(ctx context.Context, conn net.Conn, host string) (bool, error) {
+// sentConn records whether anything was written through it.
+type sentConn struct {
+	net.Conn
+	sent atomic.Bool
+}
+
+func (c *sentConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if n > 0 {
+		c.sent.Store(true)
+	}
+	return n, err
+}
+
+// legacyHandshake returns nil when the server completed a TLS 1.0 or 1.1 handshake.
+// offered is true when a ClientHello went out, so the error is the server's answer.
+func legacyHandshake(ctx context.Context, conn net.Conn, host string) (offered bool, err error) {
 	deadline := time.Now().Add(legacyTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
 	_ = conn.SetDeadline(deadline)
-	br := bufio.NewReader(conn)
-	code, _, err := readSMTPReply(br)
-	if err != nil || code != 220 {
+	br := bufio.NewReaderSize(conn, maxReplyLine)
+	if err := expectReply(br, 220); err != nil {
 		return false, err
 	}
 	if _, err := fmt.Fprintf(conn, "EHLO seclens.one\r\n"); err != nil {
 		return false, err
 	}
 	code, lines, err := readSMTPReply(br)
-	if err != nil || code != 250 {
+	if err != nil {
 		return false, err
+	}
+	if code != 250 {
+		return false, fmt.Errorf("smtp reply %d, want 250", code)
 	}
 	if !ehloAdvertisesSTARTTLS(lines) {
 		return false, errors.New("no starttls")
@@ -385,23 +529,31 @@ func legacyHandshake(ctx context.Context, conn net.Conn, host string) (bool, err
 	if _, err := fmt.Fprintf(conn, "STARTTLS\r\n"); err != nil {
 		return false, err
 	}
-	code, _, err = readSMTPReply(br)
-	if err != nil || code != 220 {
+	if err := expectReply(br, 220); err != nil {
 		return false, err
 	}
-	tlsConn := tls.Client(conn, &tls.Config{
+	out := &sentConn{Conn: conn}
+	tlsConn := tls.Client(out, &tls.Config{
 		ServerName:         host,
 		MinVersion:         tls.VersionTLS10,
 		MaxVersion:         tls.VersionTLS11,
 		InsecureSkipVerify: true, // #nosec G402 -- legacy probe discards the certificate and only records version acceptance
 	})
 	err = tlsConn.HandshakeContext(ctx)
-	if err != nil {
-		_ = tlsConn.Close()
-		return false, err
-	}
+	offered = out.sent.Load()
 	_ = tlsConn.Close()
-	return true, nil
+	return offered, err
+}
+
+func expectReply(r *bufio.Reader, want int) error {
+	code, _, err := readSMTPReply(r)
+	if err != nil {
+		return err
+	}
+	if code != want {
+		return fmt.Errorf("smtp reply %d, want %d", code, want)
+	}
+	return nil
 }
 
 func peerCerts(state tls.ConnectionState, handshakeErr error) ([]*x509.Certificate, error) {
@@ -481,14 +633,24 @@ func ehloAdvertisesSTARTTLS(lines []string) bool {
 	return false
 }
 
+// readSMTPReply reads one reply. A line longer than the buffer of r (maxReplyLine),
+// too many lines, or too many bytes give errReplyTooLong.
 func readSMTPReply(r *bufio.Reader) (int, []string, error) {
 	var lines []string
+	total := 0
 	for {
-		line, err := r.ReadString('\n')
+		raw, err := r.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return 0, lines, errReplyTooLong
+		}
 		if err != nil {
 			return 0, lines, err
 		}
-		line = strings.TrimRight(line, "\r\n")
+		total += len(raw)
+		if len(lines) == maxReplyLines || total > maxReplyBytes {
+			return 0, lines, errReplyTooLong
+		}
+		line := strings.TrimRight(string(raw), "\r\n")
 		if len(line) < 3 {
 			return 0, lines, fmt.Errorf("short smtp reply %q", line)
 		}

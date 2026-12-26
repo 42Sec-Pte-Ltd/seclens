@@ -43,10 +43,10 @@ func TestCheck_Matrix(t *testing.T) {
 			wantSyntaxOK: boolPtr(false),
 		},
 		{
-			name:       "lookup fail",
+			name:       "lookup fail is not a missing record",
 			req:        Request{Domain: checkMatrixDomain},
 			deps:       Deps{DNS: testutil.ErrTXT{}, Gate: testutil.AllowGate{}},
-			wantStatus: "fail",
+			wantStatus: "error",
 		},
 		{
 			name: "multiple DMARC TXT records",
@@ -62,7 +62,7 @@ func TestCheck_Matrix(t *testing.T) {
 			},
 			wantStatus:    "fail",
 			wantPresent:   false,
-			issueContains: "exactly one",
+			issueContains: "discard all",
 		},
 		{
 			name: "p=reject with rua",
@@ -104,7 +104,7 @@ func TestCheck_Matrix(t *testing.T) {
 			wantPolicy:  "none",
 		},
 		{
-			name: "missing p= fails syntax",
+			name: "missing p= with a valid rua is p=none",
 			req:  Request{Domain: checkMatrixDomain},
 			deps: Deps{
 				DNS: testutil.MockTXT{
@@ -112,11 +112,11 @@ func TestCheck_Matrix(t *testing.T) {
 				},
 				Gate: testutil.AllowGate{},
 			},
-			wantStatus:   "fail",
-			wantPresent:  true,
-			wantPolicy:   "",
-			wantSyntaxOK: boolPtr(false),
-			issueContains: "p=",
+			wantStatus:    "warn",
+			wantPresent:   true,
+			wantPolicy:    "none",
+			wantSyntaxOK:  boolPtr(true),
+			issueContains: "no p= tag",
 		},
 	}
 
@@ -177,7 +177,7 @@ func TestCheck_Matrix_NullMXProfile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			deps := Deps{
-				DNS: testutil.MockTXT{name: {tt.raw}},
+				DNS:  testutil.MockTXT{name: {tt.raw}},
 				Gate: testutil.AllowGate{},
 			}
 			req := Request{Domain: checkMatrixDomain, NullMXProfile: true}

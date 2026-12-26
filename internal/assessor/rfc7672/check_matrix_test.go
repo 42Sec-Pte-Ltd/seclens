@@ -12,7 +12,7 @@ import (
 )
 
 // daneCheckMatrix documents RFC 7672 status outcomes for representative DNS/MX inputs.
-// Status is the UI badge source of truth; decorative fields (MXCovered, SyntaxOK, DNSSECValidated)
+// Status is the verdict a caller should display; decorative fields (MXCovered, SyntaxOK, DNSSECValidated)
 // may differ until post-fan-in enrichment runs.
 var daneCheckMatrix = []struct {
 	name            string

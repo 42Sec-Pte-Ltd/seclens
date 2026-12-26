@@ -4,7 +4,7 @@ import "seclens/internal/report"
 
 // applyMailDomainStatus sets the status of a missing SPF or DMARC record from the profile.
 // Mail fails. no_mx and null_mx warn. Those names publish no mail server.
-// A lookup failure stays fail. A present record is left as the parser set it,
+// A failed lookup keeps its not-measured status. A present record is left as the parser set it,
 // so null MX with v=spf1 -all and DMARC p=reject stays pass.
 func applyMailDomainStatus(r *report.Report) {
 	if r == nil {

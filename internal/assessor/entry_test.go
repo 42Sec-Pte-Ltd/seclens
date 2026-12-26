@@ -2,13 +2,26 @@ package assessor
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
 
+// installEmptyDNS answers every query with NXDOMAIN, so no query leaves the machine.
+func installEmptyDNS(t *testing.T) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeDoH(w, rcodeNXDomain, false, nil)
+	}))
+	t.Cleanup(srv.Close)
+	installTestDoH(t, srv)
+}
+
 // TestAssessEntry exercises the public Assess entry (shipped code path) with early returns.
-// Verifies gating and report shape without requiring network (pre-lookup returns).
+// Verifies gating and report shape without network.
 func TestAssessEntry(t *testing.T) {
+	installEmptyDNS(t)
 	ctx := context.Background()
 	opts := AssessmentOpts{Timeout: 1 * time.Second}
 
@@ -35,6 +48,7 @@ func TestAssessEntry(t *testing.T) {
 
 // TestRunBulkEntry exercises RunBulk (used by CLI multi) with small input.
 func TestRunBulkEntry(t *testing.T) {
+	installEmptyDNS(t)
 	ctx := context.Background()
 	opts := AssessmentOpts{Timeout: 1 * time.Second}
 	reps := RunBulk(ctx, []string{"example.invalid", "also.invalid"}, opts, 2)

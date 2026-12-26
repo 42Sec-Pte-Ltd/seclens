@@ -24,8 +24,18 @@ func (m *mockDNS) LookupRRWithMeta(_ context.Context, name string, qtype uint16)
 	return QueryResult{Status: 3}, nil
 }
 
-// addTLSA registers TLSA RRs at owner (_25._tcp.<mx-host>).
+// addTLSA registers TLSA RRs at owner (_25._tcp.<mx-host>) in a signed zone:
+// the answer carries the AD bit.
 func (m *mockDNS) addTLSA(owner string, rdata ...string) *mockDNS {
+	return m.addTLSAWithAD(owner, true, rdata...)
+}
+
+// addInsecureTLSA registers TLSA RRs at owner in an unsigned zone: no AD bit.
+func (m *mockDNS) addInsecureTLSA(owner string, rdata ...string) *mockDNS {
+	return m.addTLSAWithAD(owner, false, rdata...)
+}
+
+func (m *mockDNS) addTLSAWithAD(owner string, ad bool, rdata ...string) *mockDNS {
 	owner = stringsTrimSuffixDot(owner)
 	if m.answers[owner] == nil {
 		m.answers[owner] = map[uint16]QueryResult{}
@@ -34,7 +44,7 @@ func (m *mockDNS) addTLSA(owner string, rdata ...string) *mockDNS {
 	for _, d := range rdata {
 		rrs = append(rrs, RR{Data: d})
 	}
-	m.answers[owner][qtypeTLSA] = QueryResult{RRs: rrs}
+	m.answers[owner][qtypeTLSA] = QueryResult{RRs: rrs, AD: ad}
 	return m
 }
 
@@ -44,7 +54,7 @@ func (m *mockDNS) addCNAME(name, target string) *mockDNS {
 	if m.answers[name] == nil {
 		m.answers[name] = map[uint16]QueryResult{}
 	}
-	m.answers[name][qtypeCNAME] = QueryResult{RRs: []RR{{Data: target}}}
+	m.answers[name][qtypeCNAME] = QueryResult{RRs: []RR{{Data: target}}, AD: true}
 	return m
 }
 

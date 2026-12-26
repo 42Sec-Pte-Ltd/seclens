@@ -97,6 +97,89 @@ var findingPatterns = []findingPattern{
 	{regexp.MustCompile(`^TLSA certificate usage 0 or 1 is not used for SMTP \(RFC 7672\)\. Publish usage 3 \(DANE-EE\) or 2 \(DANE-TA\)\.$`), "dane.issue.pkix-usage-unused", func([]string) map[string]any {
 		return map[string]any{"pkixTA": 0, "pkixEE": 1, "daneEE": 3, "daneTA": 2}
 	}},
+	{regexp.MustCompile(`^(SPF|DMARC|DKIM|MTA-STS|TLS-RPT|DANE|DNSSEC) could not be measured \(DNS lookup failed\)$`), "check.message.unmeasured-lookup", func(m []string) map[string]any {
+		return map[string]any{"check": m[1]}
+	}},
+	{regexp.MustCompile(`^(SPF|DMARC|DKIM|MTA-STS|TLS-RPT|DANE|DNSSEC) could not be measured \(assessment timed out\)$`), "check.message.unmeasured-timeout", func(m []string) map[string]any {
+		return map[string]any{"check": m[1]}
+	}},
+	{regexp.MustCompile(`^DNSSEC enabled \(inside signed zone (\S+): DS \+ DNSKEY published; resolver AD observed\)$`), "dnssec.message.inside-signed-zone", func(m []string) map[string]any {
+		return map[string]any{"zone": m[1]}
+	}},
+	{regexp.MustCompile(`^(include|redirect) target (\S+) publishes no SPF record — PermError per RFC 7208 §([\d.]+)$`), "spf.issue.target-no-record", func(m []string) map[string]any {
+		return map[string]any{"term": m[1], "name": m[2], "section": m[3]}
+	}},
+	{regexp.MustCompile(`^(include|redirect) target (\S+) not evaluated: DNS lookup failed \(TempError per RFC 7208 §([\d.]+)\)$`), "spf.issue.target-lookup-failed", func(m []string) map[string]any {
+		return map[string]any{"term": m[1], "name": m[2], "section": m[3]}
+	}},
+	{regexp.MustCompile(`^(\d+) of (\d+) selector lookups got no DNS answer; those selectors were not checked$`), "dkim.issue.selector-lookups-failed", func(m []string) map[string]any {
+		return map[string]any{"failed": atoi(m[1]), "probed": atoi(m[2])}
+	}},
+	{regexp.MustCompile(`^TLSA lookup failed for (\S+); its address records are not DNSSEC-validated, so DANE does not apply to this host \(RFC 7672 §2\.2\.2\)$`), "dane.issue.tlsa-lookup-insecure-host", func(m []string) map[string]any {
+		return map[string]any{"host": m[1]}
+	}},
+	{regexp.MustCompile(`^TLSA lookup failed for (\S+) \(DNS error\); TLSA presence for this host is unknown$`), "dane.issue.tlsa-lookup-failed", func(m []string) map[string]any {
+		return map[string]any{"host": m[1]}
+	}},
+	{regexp.MustCompile(`^resolver reported: (.+)$`), "dnssec.issue.resolver-reported", func(m []string) map[string]any {
+		return map[string]any{"text": m[1]}
+	}},
+	{regexp.MustCompile(`^DNS lookup failed: (.+)$`), "check.issue.dns-lookup-failed", func(m []string) map[string]any {
+		return map[string]any{"reason": m[1]}
+	}},
+	{regexp.MustCompile(`^(SPF|DMARC|DKIM|MTA-STS|TLS-RPT|DANE|DNSSEC) not measured: (.+)$`), "report.error.check-not-measured", func(m []string) map[string]any {
+		return map[string]any{"check": m[1], "detail": m[2]}
+	}},
+	{regexp.MustCompile(`^assessment timed out or cancelled: (.+)$`), "report.error.timed-out", func(m []string) map[string]any {
+		return map[string]any{"reason": m[1]}
+	}},
+	{regexp.MustCompile(`^MX DNS lookup failed: (.+)$`), "report.error.mx-lookup-failed", func(m []string) map[string]any {
+		return map[string]any{"reason": m[1]}
+	}},
+	{regexp.MustCompile(`^TLSA for (\S+) is not DNSSEC-validated \(answer without the AD bit\), so DANE does not apply to this host \(RFC 7672 §2\.2\)$`), "dane.issue.tlsa-not-validated", func(m []string) map[string]any {
+		return map[string]any{"host": m[1]}
+	}},
+	{regexp.MustCompile(`^(\S+) presents no certificate matching its DNSSEC-validated TLSA records on port 25: a sender that uses DANE with unvalidated MX records \(RFC 7672 §2\.2\.1\) refuses delivery to this host$`), "dane.issue.live-mismatch-insecure-mx", func(m []string) map[string]any {
+		return map[string]any{"host": m[1], "port": 25}
+	}},
+	{regexp.MustCompile(`^(\S+) offers no STARTTLS on port 25 although its TLSA records are DNSSEC-validated: a sender that uses DANE with unvalidated MX records \(RFC 7672 §2\.2\.1\) refuses delivery to this host$`), "dane.issue.live-plaintext-insecure-mx", func(m []string) map[string]any {
+		return map[string]any{"host": m[1], "port": 25}
+	}},
+	// DMARC by RFC 9989.
+	{regexp.MustCompile(`^unknown (p|sp|np)= value: (.*) — receivers act as if p=none was published, because rua= holds a valid address \(RFC 9989 §4\.10\.1\)$`), "dmarc.issue.policy-value-report-only", func(m []string) map[string]any {
+		return map[string]any{"tag": m[1], "value": m[2]}
+	}},
+	{regexp.MustCompile(`^unknown (p|sp|np)= value: (.*) — without a valid rua= address receivers apply no DMARC processing \(RFC 9989 §4\.10\.1\)$`), "dmarc.issue.policy-value-unusable", func(m []string) map[string]any {
+		return map[string]any{"tag": m[1], "value": m[2]}
+	}},
+	{regexp.MustCompile(`^(adkim|aspf)=(.*) is not valid \(r or s\): receivers ignore it and use the default r \(RFC 9989 §4\.8\)$`), "dmarc.issue.alignment-discarded", func(m []string) map[string]any {
+		return map[string]any{"tag": m[1], "value": m[2]}
+	}},
+	{regexp.MustCompile(`^fo=(.*) is not valid \(0 or 1, with d and s, colon-separated\): receivers ignore it and use the default 0 \(RFC 9989 §4\.8\)$`), "dmarc.issue.fo-discarded", func(m []string) map[string]any {
+		return map[string]any{"value": m[1], "zero": 0, "one": 1}
+	}},
+	{regexp.MustCompile(`^t=(.*) is not valid \(y or n\): receivers ignore it and use the default n \(RFC 9989 §4\.8\)$`), "dmarc.issue.t-discarded", func(m []string) map[string]any {
+		return map[string]any{"value": m[1]}
+	}},
+	{regexp.MustCompile(`^psd=(.*) is not valid \(y, n or u\): receivers ignore it and use the default u \(RFC 9989 §4\.8\)$`), "dmarc.issue.psd-discarded", func(m []string) map[string]any {
+		return map[string]any{"value": m[1]}
+	}},
+	{regexp.MustCompile(`^pct=(\d+) — RFC 9989 removed the pct tag: receivers that follow it apply the policy to all failing mail, receivers that still honor pct apply it to (\d+)%$`), "dmarc.issue.pct-removed", func(m []string) map[string]any {
+		pct := atoi(m[1])
+		return map[string]any{"pct": pct, "covered": float64(pct) / 100}
+	}},
+	{regexp.MustCompile(`^pct=(.*) is ignored: RFC 9989 removed the pct tag, and the value is not an integer from 0 to 100$`), "dmarc.issue.pct-ignored", func(m []string) map[string]any {
+		return map[string]any{"value": m[1], "min": 0, "max": 100}
+	}},
+	{regexp.MustCompile(`^ri=(.*) is ignored: RFC 9989 removed the ri tag$`), "dmarc.issue.ri-ignored", func(m []string) map[string]any {
+		return map[string]any{"value": m[1]}
+	}},
+	{regexp.MustCompile(`^t=y \(test mode\): receivers apply one level below the published policy, so (p|sp)=(reject|quarantine) is applied as (quarantine|none) \(RFC 9989 §4\.7\)$`), "dmarc.issue.test-mode", func(m []string) map[string]any {
+		return map[string]any{"tag": m[1], "published": m[2], "applied": m[3]}
+	}},
+	{regexp.MustCompile(`^TXT at (\S+) is ignored: a DMARC record must start with exactly "v=DMARC1" followed by ";" \(case-sensitive, RFC 9989 §4\.7\)$`), "dmarc.issue.txt-ignored", func(m []string) map[string]any {
+		return map[string]any{"name": m[1]}
+	}},
 }
 
 func atoi(s string) int {
@@ -181,6 +264,9 @@ func AttachCopyRefs(r *Report) {
 	if r.NullMX != nil {
 		r.NullMX.MessageRef = classifyMessage(r.NullMX.Message)
 		r.NullMX.IssueRefs = classifyList(r.NullMX.Issues)
+	}
+	if r.PostQuantum != nil {
+		r.PostQuantum.MessageRef = classifyMessage(r.PostQuantum.Message)
 	}
 	if r.BIMI != nil {
 		r.BIMI.MessageRef = classifyMessage(r.BIMI.Message)

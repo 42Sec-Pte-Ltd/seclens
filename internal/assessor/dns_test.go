@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"seclens/internal/assessor/dnsask"
 	"seclens/internal/report"
 )
 
@@ -337,61 +338,46 @@ func TestPreferDoHResponse_MoreAnswersThenAD(t *testing.T) {
 	}
 }
 
-func TestDoQueryCNAMEOnlyDoesNotCancelPool(t *testing.T) {
+// A CNAME-only answer is a definitive answer of a recursive resolver. The peer
+// is asked only for a second opinion, and then the record it holds wins.
+func TestDoQueryCNAMEOnlyEndsTheQuery(t *testing.T) {
 	var secondHits atomic.Int32
-	cnameBody := `{"Status":0,"AD":true,"Answer":[{"name":"example.com.","type":5,"TTL":30,"data":"alias.example.net."},{"name":"example.com.","type":5,"TTL":30,"data":"alias2.example.net."}]}`
-	mxBody := `{"Status":0,"AD":false,"Answer":[{"name":"example.com.","type":15,"TTL":30,"data":"10 mail.example.com."}]}`
-	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/dns-json")
-		_, _ = io.WriteString(w, cnameBody)
-	}))
-	defer first.Close()
-	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		secondHits.Add(1)
-		w.Header().Set("Content-Type", "application/dns-json")
-		_, _ = io.WriteString(w, mxBody)
-	}))
-	defer second.Close()
+	cnameBody := `{"Status":0,"AD":false,"Answer":[{"name":"example.com.","type":5,"TTL":30,"data":"alias.example.net."}]}`
+	first := countingDoH(t, new(atomic.Int32), cnameBody)
+	second := countingDoH(t, &secondHits, mxAnswerBody)
 
-	c := NewDoHClient("cloudflare")
-	c.baseURLs = []string{first.URL, second.URL}
-	c.retryCount = 0
-	mx, err := c.LookupMX(context.Background(), "example.com")
-	if err != nil {
-		t.Fatal(err)
+	c := newTestPoolClient(first.URL, second.URL)
+	if mx, err := c.LookupMX(context.Background(), "example.com"); err != nil || len(mx) != 0 || secondHits.Load() != 0 {
+		t.Fatalf("mx=%v err=%v second hits=%d", mx, err, secondHits.Load())
 	}
-	if secondHits.Load() == 0 {
-		t.Fatal("CNAME-only answer cancelled the pool before the peer was queried")
-	}
-	if len(mx) != 1 || mx[0].Host != "mail.example.com" {
-		t.Fatalf("mx=%v, want mail.example.com", mx)
+	mx, err := c.LookupMX(dnsask.WithSecondOpinion(context.Background()), "example.com")
+	if err != nil || len(mx) != 1 || mx[0].Host != "mail.example.com" {
+		t.Fatalf("mx=%v err=%v, want mail.example.com", mx, err)
 	}
 }
 
-func TestDoQueryNonADDoesNotCancelPeerAD(t *testing.T) {
+// A second opinion on an answer without AD takes the peer's validated one.
+func TestDoQuerySecondOpinionPrefersAD(t *testing.T) {
 	plain := `{"Status":0,"AD":false,"Answer":[{"name":"example.com.","type":15,"TTL":30,"data":"10 mail.example.com."}]}`
 	validated := `{"Status":0,"AD":true,"Answer":[{"name":"example.com.","type":15,"TTL":30,"data":"10 mail.example.com."}]}`
-	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(40 * time.Millisecond)
-		w.Header().Set("Content-Type", "application/dns-json")
-		_, _ = io.WriteString(w, plain)
-	}))
-	defer first.Close()
-	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/dns-json")
-		_, _ = io.WriteString(w, validated)
-	}))
-	defer second.Close()
-
-	c := NewDoHClient("cloudflare")
-	c.baseURLs = []string{first.URL, second.URL}
-	c.retryCount = 0
-	dr, err := c.doQuery(context.Background(), "example.com", 15)
-	if err != nil {
-		t.Fatal(err)
+	var secondHits atomic.Int32
+	c := newTestPoolClient(countingDoH(t, new(atomic.Int32), plain).URL, countingDoH(t, &secondHits, validated).URL)
+	ctx := withDNSMemo(context.Background())
+	if dr, err := c.doQuery(ctx, "example.com", 15); err != nil || dr.AD || secondHits.Load() != 0 {
+		t.Fatalf("dr=%+v err=%v", dr, err)
 	}
-	if dr == nil || !dr.AD {
-		t.Fatal("non-AD MX answer cancelled the peer that had AD")
+	dr, err := c.doQuery(dnsask.WithSecondOpinion(ctx), "example.com", 15)
+	if err != nil || !dr.AD {
+		t.Fatalf("dr=%+v err=%v, want AD", dr, err)
+	}
+	// Later askers of the assessment get the merged answer; the peer is asked once.
+	for _, again := range []context.Context{ctx, dnsask.WithSecondOpinion(ctx)} {
+		if dr, err := c.doQuery(again, "example.com", 15); err != nil || !dr.AD {
+			t.Fatalf("dr=%+v err=%v, want the merged answer", dr, err)
+		}
+	}
+	if n := secondHits.Load(); n != 1 {
+		t.Fatalf("second provider asked %d times, want 1", n)
 	}
 }
 

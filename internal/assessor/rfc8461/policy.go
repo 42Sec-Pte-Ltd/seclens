@@ -126,6 +126,8 @@ type policyFetchResult struct {
 	body        string
 	contentType string
 	statusCode  int
+	// keyExchange is the TLS group negotiated with the policy host, "" when unknown.
+	keyExchange string
 }
 
 func readPolicyBody(resp *http.Response) (string, error) {

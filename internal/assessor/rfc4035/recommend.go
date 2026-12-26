@@ -16,7 +16,12 @@ func EnrichRecommendations(res *report.DNSSECResult) {
 		res.Issues = append(res.Issues, "no DS record — domain is not DNSSEC-signed (or parent not publishing delegation)")
 		return
 	}
-	if !res.DNSKEYPresent {
+	if res.ValidationFailed {
+		res.Issues = append(res.Issues, "DS record published but the DNSKEY lookup returns SERVFAIL — validating resolvers cannot resolve this domain (broken DNSSEC chain or unreachable nameservers)")
+		if res.ResolverDetail != "" {
+			res.Issues = append(res.Issues, "resolver reported: "+res.ResolverDetail)
+		}
+	} else if !res.DNSKEYPresent {
 		res.Issues = append(res.Issues, "DS record present but no DNSKEY at zone apex — incomplete DNSSEC chain")
 	}
 	if res.DSPresent && res.DNSKEYPresent && res.ADCheck != report.ADCheckNA && !resolverValidated(res) {

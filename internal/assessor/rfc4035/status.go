@@ -15,6 +15,15 @@ func ApplyStatus(res *report.DNSSECResult) {
 		res.Message = notApplicableMessage
 		return
 	}
+	if res.Unmeasured {
+		// The check already carries its own status and message.
+		return
+	}
+	if res.ValidationFailed {
+		res.Status = "fail"
+		res.Message = "DNSSEC validation fails (DS published; resolvers answer SERVFAIL for the zone)"
+		return
+	}
 	adNA := res.ADCheck == report.ADCheckNA
 	if res.InsecureOnly {
 		res.Status = "warn"
@@ -23,9 +32,12 @@ func ApplyStatus(res *report.DNSSECResult) {
 	}
 	if res.DSPresent && res.DNSKEYPresent && (adNA || resolverValidated(res)) {
 		res.Status = "pass"
-		if adNA {
+		switch {
+		case res.ZoneApex != "":
+			res.Message = "DNSSEC enabled (inside signed zone " + res.ZoneApex + ": DS + DNSKEY published; resolver AD observed)"
+		case adNA:
 			res.Message = "DNSSEC enabled (DS + DNSKEY published; AD bit n/a on this resolver)"
-		} else {
+		default:
 			res.Message = "DNSSEC enabled (DS + DNSKEY published; resolver AD observed)"
 		}
 		return

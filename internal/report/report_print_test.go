@@ -25,7 +25,7 @@ func TestStatusLabel(t *testing.T) {
 		{"PASS", "[PASS]"},
 		{"warn", "[WARN]"},
 		{"fail", "[FAIL]"},
-		{"error", "[FAIL]"},
+		{"error", "[N/A ]"},
 		{"info", "[INFO]"},
 		{"", "[INFO]"},
 		{"skipped", "[INFO]"},
