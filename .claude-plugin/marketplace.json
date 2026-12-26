@@ -1,0 +1,15 @@
+{
+  "name": "seclens",
+  "description": "SecLens.ONE plugins",
+  "owner": {
+    "name": "42Sec Pte. Ltd.",
+    "email": "noreply@42sec.io"
+  },
+  "plugins": [
+    {
+      "name": "seclens-mcp",
+      "source": "./",
+      "description": "Check any domain's email security (SPF, DKIM, DMARC, MTA-STS, TLS-RPT, DANE, DNSSEC) through the public SecLens.ONE MCP server. No account needed."
+    }
+  ]
+}

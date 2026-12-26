@@ -1,10 +1,12 @@
 # Install the SecLens.ONE MCP server
 
-Add this anonymous Streamable HTTP server. No account and no `Authorization` header.
+Public Streamable HTTP server. No account, no key, no `Authorization` header.
 
-`https://seclens.one/mcp`
+URL: `https://seclens.one/mcp`
 
-Tools are `get_result`, `assess_domain`, and `get_summary`.
+Tools: `get_result`, `assess_domain`, `get_summary`.
+
+## Any client with an `mcpServers` file
 
 ```json
 {
@@ -16,3 +18,36 @@ Tools are `get_result`, `assess_domain`, and `get_summary`.
   }
 }
 ```
+
+## Claude Code
+
+Server only:
+
+```bash
+claude mcp add --transport http seclens https://seclens.one/mcp
+```
+
+Server and skill:
+
+```bash
+claude plugin marketplace add 42Sec-Pte-Ltd/seclens
+claude plugin install seclens-mcp@seclens
+```
+
+Inside a session, `/plugin install seclens-mcp --marketplace 42Sec-Pte-Ltd/seclens` does both.
+
+## Codex
+
+```bash
+codex mcp add seclens --url https://seclens.one/mcp
+```
+
+## Gemini CLI
+
+```bash
+gemini extensions install https://github.com/42Sec-Pte-Ltd/seclens
+```
+
+## Check
+
+Ask for the stored report of `example.com`. The client should call `get_result` and return a score.

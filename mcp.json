@@ -1,1 +1,9 @@
-{"mcpServers":{"seclens":{"type":"http","url":"https://seclens.one/mcp"}}}
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "seclens": {
+      "type": "streamable-http",
+      "url": "https://seclens.one/mcp"
+    }
+  }
+}

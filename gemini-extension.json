@@ -1,1 +1,10 @@
-{"name":"seclens-mcp","version":"1.0.0","description":"Assess any domain's email security across SPF, DMARC, DKIM, MTA-STS, DNSSEC, DANE, and TLS-RPT.","mcpServers":{"seclens":{"httpUrl":"https://seclens.one/mcp"}}}
+{
+  "name": "seclens-mcp",
+  "version": "1.1.0",
+  "description": "Check any domain's email security (SPF, DKIM, DMARC, MTA-STS, TLS-RPT, DANE, DNSSEC) through the public SecLens.ONE MCP server. No account needed.",
+  "mcpServers": {
+    "seclens": {
+      "httpUrl": "https://seclens.one/mcp"
+    }
+  }
+}

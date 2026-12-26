@@ -1,111 +1,84 @@
 ---
-name: SecLens MCP
-description: >-
-  Use when assessing a domain's email security with SecLens.ONE, reading a
-  public assessment, quoting a SecLens score, or calling the anonymous MCP at
-  seclens.one/mcp. Also use for Global Pulse vs Top-1M number hygiene.
+name: seclens-mcp
+description: Check a domain's email security with the SecLens.ONE MCP server. Use when the user asks whether someone can send email as a domain, wants a SecLens score or report, asks which SPF, DKIM, DMARC, MTA-STS, TLS-RPT, DANE or DNSSEC records a domain needs, or wants figures across all domains SecLens has assessed.
+license: Apache-2.0
 ---
+
 # SecLens MCP
 
-Anonymous email-security assessments from SecLens.ONE. No account, no OAuth, no `Authorization` header.
-
-Canonical origin: `https://seclens.one`. MCP: `POST https://seclens.one/mcp`. Docs: `https://seclens.one/auth.md`, `https://seclens.one/openapi.json`, `https://seclens.one/methodology/`.
-
-## When to use
-
-- A domain needs a live SecLens score or protocol breakdown
-- Someone asks what SecLens says about a domain
-- You need the latest public corpus / last-assessed snapshot
-- You are about to quote a SecLens number in copy or a brief
-
-Do not invent scores. Do not mix live Pulse / MCP results with the frozen Top-1M studies (October 2026 and July 2026).
-
-## Transport
-
-Prefer the SecLens MCP if it is already connected (`assess_domain`, `get_result`, `get_summary`). If it is not connected, call the same JSON-RPC over HTTP.
-
-Send a modern `tools/call` with `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name`.
-
-```http
-POST /mcp HTTP/1.1
-Content-Type: application/json
-Accept: application/json, text/event-stream
-MCP-Protocol-Version: 2026-07-28
-Mcp-Method: tools/call
-Mcp-Name: get_result
-
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "method": "tools/call",
-  "params": {
-    "name": "get_result",
-    "arguments": {
-      "domain": "example.com"
-    },
-    "_meta": {
-      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-      "io.modelcontextprotocol/clientInfo": {
-        "name": "example",
-        "version": "1.0.0"
-      },
-      "io.modelcontextprotocol/clientCapabilities": {}
-    }
-  }
-}
-```
-
-`MCP-Protocol-Version` must equal `io.modelcontextprotocol/protocolVersion`. `Mcp-Method` must equal the JSON-RPC `method`. On `tools/call`, `Mcp-Name` must equal `params.name`.
-
-`initialize` still answers `2025-06-18` for an older client. No session header is required. Identity is `anonymous`. `/oauth/token` returns `unsupported_grant_type`. Do not register.
-
-If a GET to `/api/result/{domain}` returns 403, use the MCP `get_result` tool instead.
+Public MCP server at `https://seclens.one/mcp` (Streamable HTTP). No account, no key, no `Authorization` header.
 
 ## Tools
 
-Call in this order.
+| Tool | Arguments | Returns |
+|---|---|---|
+| `get_result` | `domain` | The latest stored report of one domain |
+| `assess_domain` | `domain` | Starts a new check. Returns only a queue confirmation, not the report |
+| `get_summary` | `limit` (1 to 500, default 50), `stats_only` | Totals over all assessed domains, and the newest ones with their score |
 
-1. **`get_result`** `{ "domain": "example.com" }`
-   Latest stored public assessment. If the payload is a full report, use it. Public reports stay available, so check `Generated` for when the assessment ran. If there is no result, or you need a fresh one, go to step 2.
-2. **`assess_domain`** `{ "domain": "example.com" }`
-   Queues a public assessment. Typical reply: `{"status":"started","count":1,"message":"Assessments queued (durable). Poll /api/result/{domain}"}`.
-3. Poll **`get_result`** every few seconds until `Score` and protocol objects are present. Do not start a second assess unless the first clearly failed.
-4. **`get_summary`** (no args)
-   Recent public assessments (`Domain`, `Score`, `Generated`, `Profile`, mail/null-MX flags). This is the last-assessed list, not the homepage Pulse headlines (those live on seclens.one and move). Do not treat this list as Global Pulse.
+`domain` is a plain domain name such as `example.com`, without scheme, path or port.
 
-One domain per MCP call (`assess_domain`, `get_result`, `get_summary`).
+## Check a domain
 
-On `429`, back off and retry. Do not hammer assess.
+1. Call `get_result`. If there is a report, look at `Generated` for its age. Use it unless the user wants a fresh one.
+2. If the reply is `not_found`, or the report is too old, call `assess_domain`.
+3. Wait for `poll_after_ms` from its reply, then call `get_result` until `Generated` is newer than before. A check usually takes a few seconds, 45 at most. Do not start it again while it runs.
 
-## How to read a result
+Results of `assess_domain` are public. Tell the user before you check a domain they may not want listed.
 
-Always report **profile + score + generated time** (convert to the user's timezone). Then the protocol rows that apply.
+## Figures across all domains
 
-Profiles (each sums to 100):
+Call `get_summary` with `stats_only: true`. In `stats`:
 
-- **`mail`**: regular MX. Core 60 (DMARC 25, SPF 20, MTA-STS 15) + transport/integrity 40 (DKIM 10, DNSSEC 10, DANE 10, TLS-RPT 10).
-- **`null_mx`**: RFC 7505 no-mail. With DNSSEC: Null MX 25, SPF 25, DMARC 35, DNSSEC 15. If the TLD has no DNSSEC, those 15 points move to Null MX / SPF / DMARC (30 / 30 / 40). DKIM, MTA-STS, DANE, TLS-RPT are null (not scored, not failed).
-- **`no_mx`**: no mail and no valid null MX. Usually 0. Do not praise or punish it as a mail domain.
+- `total` is the number of assessed domains. Use it as the base for percentages.
+- `present` counts per protocol the domains that publish a record.
+- `effective` counts those where it takes effect: DMARC with `p=quarantine` or `p=reject`, SPF ending in `-all`, a usable DKIM key, an enforced MTA-STS policy that covers the mail servers, DNSSEC that validates.
+- `excellent`, `good`, `fair` and `poor` count the bands, `avg` is the mean score.
 
-Grades: Poor 0–39, Fair 40–69, Good 70–89, Excellent 90–100.
+Ignore the older `...Count` fields per protocol, they mix both meanings. The figures cover domains that someone checked, not a sample of the internet.
 
-Points reward **enforcement**, not a published record. `p=none` is decoration (0 on DMARC). `p=reject` is the DMARC full score. `pct` does not change the points. `Status` is `pass` / `warn` / fail-style; `EarnedPoints` / `MaxPoints` is what you quote.
+## Errors
 
-`listing: ephemeral` means a public 24-hour result. After that, `get_result` may return expired; re-assess.
+Tool errors come with HTTP 200 and `isError: true`:
 
-Do not quote `dnsTrace` unless someone asked how the lookup was done. No mail is sent. When port 25 is reachable the assessor opens one passive SMTP session per probed MX (greeting, EHLO, STARTTLS, certificate, QUIT) for MTA-STS and DANE. MTA-STS also fetches one HTTPS policy file. Unreachable port 25 stays not verified.
+- JSON text with `"error": "not_found"`: no report yet, or the check still runs.
+- Plain text `Invalid domain`: send the plain domain name.
 
-## Number hygiene
+On HTTP 429, wait and try again.
 
-Two corpora, never mixed:
+## Read a report
 
-- **Live MCP / site Pulse**: today's assessment or the live Pulse on seclens.one. These move.
-- **Top-1M Studies (October 2026 & July 2026)**: frozen Cloudflare Radar studies at `/research/2026-10-email-security-top1m/` and `/research/2026-07-email-security-top1m/`. Only quote those figures when the user asked for those studies.
+Give the score, the profile and the time in `Generated`, then the checks that matter.
 
-Brand spelling is **SecLens.ONE**. Public copy stays English unless the user wrote in another language and wants that back.
+- `Score` is 0 to 100. `band` is Excellent from 90, Good from 70, Fair from 40, else Poor. Both are missing when the domain does not exist (`status: nxdomain`) or a check could not be measured (`status: incomplete`). Say that instead of giving a score.
+- Each check has `Status` (`pass`, `info`, `warn`, `fail`), `Message`, `Issues`, `EarnedPoints` and `MaxPoints`. `Status: error` means not measured, not failed.
+- `BIMI` and `PostQuantum` are informational and do not change the score.
+- `Remediation.packs` holds what to change. An entry of `kind` `dns` is a record (`host`, `type`, `value`), `file` a file to serve (`url`, `value`), `action` a step in words, `guide` background. Pass on a `value` unchanged together with its `note`, and ask the user to check mailbox addresses and SPF includes first. A domain with neither mail server nor null MX gets two packs, one for receiving no mail and one for receiving mail: ask which one fits.
+- `dnsTrace` lists the DNS queries. Leave it out unless the user asks how something was measured.
 
-Never invent a score, a Pulse headline, or a protocol percentage. If the tool did not return it, say so.
+Points per profile:
 
-## Output
+| `Profile` | Meaning | Points |
+|---|---|---|
+| `mail` | The domain has a mail server | DMARC 25, SPF 20, MTA-STS 15, DKIM 10, DNSSEC 10, DANE 10, TLS-RPT 10 |
+| `null_mx` | The domain declares that it takes no mail (RFC 7505) | DMARC 35, SPF 25, null MX 25, DNSSEC 15 |
+| `no_mx` | No mail server and no null MX record | as `null_mx` |
 
-Lead with the score and profile, then the protocol table (only rows that exist). Name the generated timestamp. If MTA-STS or another check is `warn`, say what failed in one line (e.g. policy advertised, fetch failed). Offer a re-assess only when the stored result is expired or the user asked for a fresh run.
+These are the maximum points. They reward enforcement, not the mere presence of a record: DMARC with `p=none` earns none.
+
+Never invent a score, a record or a percentage. If the tool did not return it, say so.
+
+## Without an MCP client
+
+The same call over HTTP:
+
+```http
+POST /mcp HTTP/1.1
+Host: seclens.one
+Content-Type: application/json
+Accept: application/json, text/event-stream
+
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_result","arguments":{"domain":"example.com"}}}
+```
+
+The report is the JSON text in `result.content[0].text`.

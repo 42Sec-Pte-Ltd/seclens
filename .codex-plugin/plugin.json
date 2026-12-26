@@ -1,1 +1,41 @@
-{"name": "seclens-mcp", "displayName": "SecLens.ONE Email Security", "version": "1.0.0", "description": "Assess any domain's email security posture across SPF, DMARC, DKIM, MTA-STS, DNSSEC, DANE, TLS-RPT, and informational BIMI via SecLens.ONE.", "author": {"name": "42Sec Pte. Ltd.", "email": "noreply@42sec.io", "url": "https://seclens.one"}, "homepage": "https://seclens.one", "repository": "https://github.com/42Sec-Pte-Ltd/seclens", "license": "Apache-2.0", "logo": "assets/logo.svg", "keywords": ["email-security", "spf", "dmarc", "dkim", "mta-sts", "dane", "dnssec", "tls-rpt", "bimi", "mcp"], "skills": "./skills/", "mcpServers": ".mcp.json"}
+{
+  "name": "seclens-mcp",
+  "version": "1.1.0",
+  "description": "Check any domain's email security (SPF, DKIM, DMARC, MTA-STS, TLS-RPT, DANE, DNSSEC) through the public SecLens.ONE MCP server. No account needed.",
+  "author": {
+    "name": "42Sec Pte. Ltd.",
+    "email": "noreply@42sec.io",
+    "url": "https://seclens.one"
+  },
+  "homepage": "https://seclens.one",
+  "repository": "https://github.com/42Sec-Pte-Ltd/seclens",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "email-security",
+    "spf",
+    "dkim",
+    "dmarc",
+    "mta-sts",
+    "tls-rpt",
+    "dane",
+    "dnssec"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "SecLens.ONE Email Security",
+    "shortDescription": "Check a domain's email security",
+    "longDescription": "Check any domain's email security (SPF, DKIM, DMARC, MTA-STS, TLS-RPT, DANE, DNSSEC) through the public SecLens.ONE MCP server. No account needed.",
+    "developerName": "42Sec Pte. Ltd.",
+    "category": "Productivity",
+    "websiteURL": "https://seclens.one",
+    "privacyPolicyURL": "https://seclens.one/privacy/",
+    "defaultPrompt": [
+      "Can someone send email as example.com?",
+      "Which DNS records does example.com need to stop spoofing?"
+    ],
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
+  }
+}

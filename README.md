@@ -31,13 +31,13 @@ DNS defaults to JSON DoH with `cloudflare,google`: Cloudflare is asked, and Goog
 
 [![SecLens.ONE MCP connector](https://glama.ai/mcp/connectors/one.seclens/seclens/badges/score.svg)](https://glama.ai/mcp/connectors/one.seclens/seclens)
 
-Anonymous Streamable HTTP at https://seclens.one/mcp.
+Public Streamable HTTP server at https://seclens.one/mcp. No account, no key.
 
-Tools are `get_result`, `assess_domain`, and `get_summary`.
+Tools are `get_result`, `assess_domain`, and `get_summary`. [llms-install.md](llms-install.md) has the commands for Claude Code, Codex and Gemini CLI.
 
 Cursor 1-Click Install opens [Add SecLens.ONE](cursor://anysphere.cursor-deeplink/mcp/install?name=seclens&config=eyJ1cmwiOiJodHRwczovL3NlY2xlbnMub25lL21jcCJ9).
 
-`mcp.json`:
+Any client with an `mcpServers` file:
 
 ```json
 {

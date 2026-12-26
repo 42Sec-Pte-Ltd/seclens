@@ -17,7 +17,7 @@ import (
 	"seclens/internal/report"
 )
 
-const version = "0.3.0"
+const version = "0.3.1"
 
 var (
 	flagConcurrency   = flag.Int("concurrency", 10, "Maximum number of domains to assess in parallel")
